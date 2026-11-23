@@ -2,6 +2,12 @@
 // API 基地址解析、axios 实例与拦截器、数据缓存、通用重试。
 // 从 api.js 拆出，逻辑未改动。
 import axios from 'axios';
+import {
+  AUTH_SESSION_EVENT,
+  dataCache,
+  dispatchAuthSessionEvent,
+  resetDataCache,
+} from './dataCache';
 
 // --- 1. 运行时 API 基地址配置 ---
 // 默认的 API 基地址，主要用于本地开发或作为备用
@@ -30,25 +36,16 @@ if (window.runtimeConfig && typeof window.runtimeConfig.API_BASE_URL === 'string
 }
 // --- 结束运行时 API 基地址配置 ---
 
-// 创建统一数据缓存存储
-const dataCache = {
-  latestMetrics: null,
-  lastFetchTime: 0,
-  coinDetails: new Map(),
-  allDatabaseData: null,
-  lastDatabaseFetchTime: 0,
-  favorites: null,
-  lastFavoritesFetchTime: 0,
-  btcVolatility: null,
-  lastBtcVolatilityFetchTime: 0,
-  btcVolatilityHistory: null,
-  lastBtcVolatilityHistoryFetchTime: 0,
-  btcVolatilityHistories: new Map(),
-  btcOptionChain: null,
-  lastBtcOptionChainFetchTime: 0,
-  btcOptionStrategySetups: new Map(),
-  coinKlines: new Map()
-};
+function extractBearerToken(headerValue) {
+  if (!headerValue || typeof headerValue !== 'string') return '';
+  const [scheme, token] = headerValue.trim().split(/\s+/);
+  return scheme?.toLowerCase() === 'bearer' ? (token || '') : '';
+}
+
+function isNonSessionAuthEndpoint(url = '') {
+  const normalized = String(url);
+  return normalized.includes('/auth/login') || normalized.includes('/auth/register');
+}
 
 
 const api = axios.create({
@@ -79,9 +76,28 @@ api.interceptors.request.use(
   }
 );
 
-// 响应拦截器：处理认证错误 (401) - 应该先于通用错误/日志拦截器
+// 响应拦截器：处理滑动续期与认证错误 (401) - 应该先于通用错误/日志拦截器
 api.interceptors.response.use(
-  (response) => response, // 直接返回成功响应
+  (response) => {
+    const renewedToken = response?.headers?.['x-renewed-token']
+      || response?.headers?.['X-Renewed-Token'];
+    if (renewedToken && typeof window !== 'undefined') {
+      try {
+        const currentToken = localStorage.getItem('token');
+        const requestToken = extractBearerToken(
+          response?.config?.headers?.Authorization || response?.config?.headers?.authorization
+        );
+        // 仅当本次请求携带的就是当前活跃 Token 时才替换，防止旧在途请求覆盖新登录会话
+        if (!currentToken || !requestToken || currentToken === requestToken) {
+          localStorage.setItem('token', renewedToken);
+          dispatchAuthSessionEvent({ type: 'renewed', token: renewedToken });
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return response;
+  },
   (error) => {
     // 账号仍在使用初始密码：后端锁定业务接口，等待用户在强制弹窗中改密，不清 token 也不跳转
     if (
@@ -93,16 +109,24 @@ api.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    if (error.response && error.response.status === 401) {
-      console.warn('[API Auth Error] Received 401 Unauthorized. Clearing token and redirecting to login.');
-      localStorage.removeItem('token');
-      localStorage.removeItem('user'); // 假设你也存储了用户信息
-      // 避免在测试环境或非浏览器环境中执行跳转
-      if (typeof window !== 'undefined' && window.location) {
-        // 如果当前不是登录页，则跳转，防止循环跳转
-        if (window.location.pathname !== '/login') {
-            window.location.href = '/login';
+    const requestUrl = error.config?.url || '';
+    if (error.response && error.response.status === 401 && !isNonSessionAuthEndpoint(requestUrl)) {
+      const currentToken = typeof window !== 'undefined' ? localStorage.getItem('token') : null;
+      const requestToken = extractBearerToken(
+        error.config?.headers?.Authorization || error.config?.headers?.authorization
+      );
+      // 若在途旧请求带的旧 Token 401，而本地已经换成了新 Token，不误清当前会话
+      if (!requestToken || !currentToken || requestToken === currentToken) {
+        console.warn('[API Auth Error] Received 401 Unauthorized. Clearing session.');
+        try {
+          localStorage.removeItem('token');
+          localStorage.removeItem('user');
+          localStorage.removeItem('favoriteCrypto');
+        } catch {
+          // ignore
         }
+        resetDataCache();
+        dispatchAuthSessionEvent({ type: 'unauthorized' });
       }
     }
     return Promise.reject(error); // 重要的是将原始错误继续传递
@@ -198,5 +222,13 @@ async function callApiWithRetry(apiCall, maxRetries = 3, initialRetryDelay = 200
 
 // --- 6. 数据提交和获取 API 调用 ---
 
-export { api, dataCache, callApiWithRetry, isRetryableApiError, effectiveApiBaseUrl };
+export {
+  AUTH_SESSION_EVENT,
+  api,
+  dataCache,
+  resetDataCache,
+  callApiWithRetry,
+  isRetryableApiError,
+  effectiveApiBaseUrl,
+};
 export default api;

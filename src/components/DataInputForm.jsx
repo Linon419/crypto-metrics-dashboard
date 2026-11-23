@@ -14,6 +14,7 @@ import {
   CaretDownOutlined,
   ClockCircleOutlined
 } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import { submitRawData, exportAllData, fetchOpenAIModelSettings, importDatabaseDump } from '../services/api';
 import { formatDateForDisplay, preprocessRawDataForSubmit } from '../utils/inputPreprocess';
 import DateDataManagement from './DateDataManagement';
@@ -280,6 +281,9 @@ function DataInputForm({ onSuccess }) {
     message.loading('正在获取数据库数据，请稍候...', 0);
     try {
       const allData = await exportAllData();
+      if (!allData || allData.metadata?.error) {
+        throw new Error(allData?.metadata?.errorMessage || '服务端返回了空的导出数据');
+      }
       message.destroy();
       setDebugInfo('数据库数据获取成功，准备下载...');
       downloadJSON(allData, 'all-database-data');
@@ -633,7 +637,11 @@ if (jsonData.metadata && (jsonData.allCoinsInfo || jsonData.coins) && (jsonData.
         {selectedDate && (
           <Checkbox
             checked={overrideTextTime}
-            onChange={(event) => setOverrideTextTime(event.target.checked)}
+            onChange={(event) => {
+              const checked = event.target.checked;
+              setOverrideTextTime(checked);
+              updateFormWithDateTime({ overrideTextTime: checked });
+            }}
             className="mt-2"
           >
             用选择器时间覆盖文本首行时间
@@ -667,7 +675,11 @@ if (jsonData.metadata && (jsonData.allCoinsInfo || jsonData.coins) && (jsonData.
           ) : (
             <Text type="secondary">当前配置读取失败，提交时由服务端解析有效配置。</Text>
           )}
-          action={<Button size="small" href="/admin/settings?tab=ai-model-settings">管理AI模型</Button>}
+          action={(
+            <Link to="/admin/settings?tab=ai-model-settings">
+              <Button size="small">管理AI模型</Button>
+            </Link>
+          )}
           type="info"
           showIcon
         />

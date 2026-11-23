@@ -31,19 +31,22 @@ bot.on('polling_error', (error) => {
     console.error('Telegram polling error:', error?.code || '', error?.message || error);
 });
 
-// 初始化数据库
-const dbPath = process.env.DB_PATH || path.join(__dirname, 'data', 'bot_data.db');
-const db = new sqlite3.Database(dbPath);
-
-// 确保数据目录存在
+// 确保数据目录存在（必须在 new sqlite3.Database 之前创建，否则首次启动打开数据库失败）
 const fs = require('fs');
+const dbPath = process.env.DB_PATH || path.join(__dirname, 'data', 'bot_data.db');
 const dataDir = path.dirname(dbPath);
 if (!fs.existsSync(dataDir)) {
     fs.mkdirSync(dataDir, { recursive: true });
 }
 
+// 初始化数据库并启用 WAL 与 busy_timeout 避免并发锁报错
+const db = new sqlite3.Database(dbPath);
+db.configure('busyTimeout', 5000);
+
 // 创建数据库表
 db.serialize(() => {
+    db.run('PRAGMA journal_mode = WAL');
+    db.run('PRAGMA synchronous = NORMAL');
     // 用户表
     db.run(`CREATE TABLE IF NOT EXISTS users (
         chat_id INTEGER PRIMARY KEY,
@@ -134,7 +137,7 @@ const UserAuth = require('./user-auth');
 UserAuth.setDatabase(db);
 
 // 初始化定时任务
-const { initializeDependencies, initializeScheduler, runImmediateCheck } = require('./scheduler');
+const { clearUserSnapshot, initializeDependencies, initializeScheduler, runImmediateCheck } = require('./scheduler');
 initializeDependencies(bot, db);
 // 服务端 403（如初始密码未修改）时直接提示用户如何解决，而非静默失败
 UserAuth.setUserNotifier((chatId, message) => bot.sendMessage(chatId, message));
@@ -159,6 +162,12 @@ function escapeHtml(value) {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;');
+}
+
+// Legacy Markdown 转义（防止用户名含 _ * ` [ 导致 Telegram 400 can't parse entities）
+function escapeMarkdown(value) {
+    return String(value ?? '')
+        .replace(/([_*`\[])/g, '\\$1');
 }
 
 // /data/latest 返回 snake_case 且动能指标是 TEXT 列里的原始 JSON 字符串，
@@ -268,28 +277,38 @@ function setUserSubscription(chatId, isSubscribed) {
     });
 }
 
-// 用户状态管理（用于多步骤交互）
+// 用户状态管理（用于多步骤交互，按 chatId:userId 隔离防止群聊串号，并定期回收过期状态）
 const userStates = new Map();
+const USER_STATE_TTL_MS = 10 * 60 * 1000;
 
-// 设置用户状态
-function setUserState(chatId, state, data = {}) {
-    userStates.set(chatId, { state, data, timestamp: Date.now() });
+function buildStateKey(chatId, fromUserId) {
+    return fromUserId ? `${chatId}:${fromUserId}` : `${chatId}`;
 }
 
-// 获取用户状态
-function getUserState(chatId) {
-    const userState = userStates.get(chatId);
-    // 清理超过10分钟的状态
-    if (userState && Date.now() - userState.timestamp > 10 * 60 * 1000) {
-        userStates.delete(chatId);
+function setUserState(chatId, state, data = {}, fromUserId = null) {
+    const now = Date.now();
+    for (const [key, item] of userStates.entries()) {
+        if (now - item.timestamp > USER_STATE_TTL_MS) {
+            userStates.delete(key);
+        }
+    }
+    userStates.set(buildStateKey(chatId, fromUserId), { state, data, timestamp: now });
+}
+
+function getUserState(chatId, fromUserId = null) {
+    const key = buildStateKey(chatId, fromUserId);
+    const userState = userStates.get(key) || userStates.get(`${chatId}`);
+    if (userState && Date.now() - userState.timestamp > USER_STATE_TTL_MS) {
+        userStates.delete(key);
+        userStates.delete(`${chatId}`);
         return null;
     }
-    return userState;
+    return userState || null;
 }
 
-// 清除用户状态
-function clearUserState(chatId) {
-    userStates.delete(chatId);
+function clearUserState(chatId, fromUserId = null) {
+    userStates.delete(buildStateKey(chatId, fromUserId));
+    userStates.delete(`${chatId}`);
 }
 
 // 检查用户是否已认证
@@ -302,8 +321,12 @@ async function isUserAuthenticated(chatId) {
     }
 }
 
-// 要求用户进行认证
-async function requireAuthentication(chatId, commandName = '') {
+// 要求用户进行认证（强制要求私聊，避免群聊暴露明文密码）
+async function requireAuthentication(chatId, commandName = '', msg = null) {
+    if (msg?.chat?.type && msg.chat.type !== 'private') {
+        await bot.sendMessage(chatId, '🔒 为了保护您的账户密码安全，请私聊机器人发送 /auth 完成绑定。');
+        return false;
+    }
     const message = `
 🔐 *需要认证*
 
@@ -313,12 +336,12 @@ async function requireAuthentication(chatId, commandName = '') {
     `;
     
     await bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
-    setUserState(chatId, 'waiting_username');
+    setUserState(chatId, 'waiting_username', {}, msg?.from?.id);
     return false;
 }
 
-// 命令处理器
-bot.onText(/\/start/, safeHandler('/start', async (msg) => {
+// 命令处理器（加起止边界，兼容群组 @botname 后缀，避免普通文本/URL 含 /auth 误触发）
+bot.onText(/^\/start(?:@\w+)?(?:\s|$)/, safeHandler('/start', async (msg) => {
     const chatId = msg.chat.id;
     const user = msg.from;
 
@@ -368,7 +391,7 @@ bot.onText(/\/start/, safeHandler('/start', async (msg) => {
     }
 }));
 
-bot.onText(/\/help/, safeHandler('/help', async (msg) => {
+bot.onText(/^\/help(?:@\w+)?(?:\s|$)/, safeHandler('/help', async (msg) => {
     const helpMessage = `
 📖 *帮助文档*
 
@@ -409,7 +432,7 @@ bot.onText(/\/help/, safeHandler('/help', async (msg) => {
 }));
 
 // 认证命令
-bot.onText(/\/auth/, safeHandler('/auth', async (msg) => {
+bot.onText(/^\/auth(?:@\w+)?(?:\s|$)/, safeHandler('/auth', async (msg) => {
     const chatId = msg.chat.id;
 
     try {
@@ -422,7 +445,7 @@ bot.onText(/\/auth/, safeHandler('/auth', async (msg) => {
             const message = `
 ✅ *您已认证*
 
-当前连接的账户：${credentials.username}
+当前连接的账户：${escapeMarkdown(credentials?.username || '')}
 
 使用以下命令管理认证：
 /reauth - 重新认证
@@ -430,7 +453,7 @@ bot.onText(/\/auth/, safeHandler('/auth', async (msg) => {
             `;
             await bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
         } else {
-            await requireAuthentication(chatId, '认证');
+            await requireAuthentication(chatId, '认证', msg);
         }
     } catch (error) {
         console.error('Error in /auth command:', error);
@@ -439,13 +462,13 @@ bot.onText(/\/auth/, safeHandler('/auth', async (msg) => {
 }));
 
 // 重新认证命令
-bot.onText(/\/reauth/, safeHandler('/reauth', async (msg) => {
+bot.onText(/^\/reauth(?:@\w+)?(?:\s|$)/, safeHandler('/reauth', async (msg) => {
     const chatId = msg.chat.id;
     
     try {
         await addUser(chatId, msg.from);
-        clearUserState(chatId); // 清除任何现有状态
-        await requireAuthentication(chatId, '重新认证');
+        clearUserState(chatId, msg.from?.id); // 清除任何现有状态
+        await requireAuthentication(chatId, '重新认证', msg);
     } catch (error) {
         console.error('Error in /reauth command:', error);
         await bot.sendMessage(chatId, '❌ 重新认证时出现错误，请稍后重试。');
@@ -453,13 +476,14 @@ bot.onText(/\/reauth/, safeHandler('/reauth', async (msg) => {
 }));
 
 // 注销命令
-bot.onText(/\/logout/, safeHandler('/logout', async (msg) => {
+bot.onText(/^\/logout(?:@\w+)?(?:\s|$)/, safeHandler('/logout', async (msg) => {
     const chatId = msg.chat.id;
     
     try {
         await addUser(chatId, msg.from);
         const cleared = await UserAuth.clearUserCredentials(chatId);
-        clearUserState(chatId);
+        clearUserState(chatId, msg.from?.id);
+        clearUserSnapshot(chatId);
         
         if (cleared) {
             await bot.sendMessage(chatId, '✅ 已成功注销。使用 /auth 可重新认证。');
@@ -475,15 +499,21 @@ bot.onText(/\/logout/, safeHandler('/logout', async (msg) => {
 // 消息处理器（处理认证流程）
 bot.on('message', safeHandler('message', async (msg) => {
     const chatId = msg.chat.id;
+    const fromUserId = msg.from?.id;
     const text = msg.text;
     
     // 跳过命令消息
-    if (text?.startsWith('/')) {
+    if (typeof text === 'string' && text.startsWith('/')) {
         return;
     }
     
-    const userState = getUserState(chatId);
+    const userState = getUserState(chatId, fromUserId);
     if (!userState) {
+        return;
+    }
+
+    if (typeof text !== 'string') {
+        await bot.sendMessage(chatId, '⚠️ 请输入纯文本消息（用户名或密码）。');
         return;
     }
     
@@ -497,18 +527,21 @@ bot.on('message', safeHandler('message', async (msg) => {
                 return;
             }
             
-            setUserState(chatId, 'waiting_password', { username });
+            setUserState(chatId, 'waiting_password', { username }, fromUserId);
             await bot.sendMessage(chatId, `
 📝 用户名: ${username}
 
 现在请发送您的密码：
-⚠️ 为了安全，请确保在私聊中发送
+⚠️ 发送后机器人会自动尝试删除您的明文密码消息
             `);
             
         } else if (userState.state === 'waiting_password') {
-            // 用户发送了密码
+            // 用户发送了密码：第一时间尝试删除聊天记录中的明文口令消息
             const password = text;
             const username = userState.data.username;
+            if (msg.message_id) {
+                bot.deleteMessage(chatId, msg.message_id).catch(() => {});
+            }
             
             if (!password || password.length < 3) {
                 await bot.sendMessage(chatId, '❌ 密码太短，请重新输入：');
@@ -518,18 +551,20 @@ bot.on('message', safeHandler('message', async (msg) => {
             // 显示验证中消息
             await bot.sendMessage(chatId, '🔄 正在验证您的凭据...');
             
-            // 尝试登录
+            // 尝试登录并连同获取到的新 Token 一次性原子写入凭据表
             const loginResult = await UserAuth.loginUser(chatId, username, password);
             
             if (loginResult.success) {
-                // 保存凭据
-                await UserAuth.saveUserCredentials(chatId, username, password);
-                clearUserState(chatId);
+                await UserAuth.saveUserCredentials(chatId, username, password, {
+                    token: loginResult.token,
+                    tokenExpiresAt: loginResult.tokenExpiresAt,
+                });
+                clearUserState(chatId, fromUserId);
                 
                 const successMessage = `
 ✅ *认证成功！*
 
-欢迎，${loginResult.user.username}！
+欢迎，${escapeMarkdown(loginResult.user.username)}！
 
 您现在可以使用所有机器人功能：
 /check <币种> - 查询币种信息
@@ -543,20 +578,25 @@ bot.on('message', safeHandler('message', async (msg) => {
                 await bot.sendMessage(chatId, successMessage, { parse_mode: 'Markdown' });
             } else {
                 await bot.sendMessage(chatId, `❌ 认证失败: ${loginResult.error}\n\n请重新开始认证流程：/auth`);
-                clearUserState(chatId);
+                clearUserState(chatId, fromUserId);
             }
         }
     } catch (error) {
         console.error('Error in message handler:', error);
         await bot.sendMessage(chatId, '❌ 处理您的消息时出现错误，请重新开始：/auth');
-        clearUserState(chatId);
+        clearUserState(chatId, fromUserId);
     }
 }));
 
-// 查询单个币种信息
-bot.onText(/\/check (.+)/, safeHandler('/check', async (msg, match) => {
+// 查询单个币种信息（兼容点击菜单发送的无参 /check）
+bot.onText(/^\/check(?:@\w+)?(?:\s+(.+))?$/, safeHandler('/check', async (msg, match) => {
     const chatId = msg.chat.id;
-    const coinSymbol = match[1].trim().toUpperCase();
+    const rawArg = match?.[1]?.trim();
+    if (!rawArg) {
+        await bot.sendMessage(chatId, '💡 请指定要查询的币种符号，例如：`/check BTC`', { parse_mode: 'Markdown' });
+        return;
+    }
+    const coinSymbol = rawArg.toUpperCase();
 
     try {
         await addUser(chatId, msg.from);
@@ -564,7 +604,7 @@ bot.onText(/\/check (.+)/, safeHandler('/check', async (msg, match) => {
         // 检查用户是否已认证
         const isAuthenticated = await isUserAuthenticated(chatId);
         if (!isAuthenticated) {
-            await requireAuthentication(chatId, '查询币种信息');
+            await requireAuthentication(chatId, '查询币种信息', msg);
             return;
         }
         
@@ -839,7 +879,7 @@ async function generateLatestData(chatId, page = 1) {
 }
 
 // 获取最新数据概览 - 支持分页
-bot.onText(/\/latest(?:\s+(\d+))?/, safeHandler('/latest', async (msg, match) => {
+bot.onText(/^\/latest(?:@\w+)?(?:\s+(\d+))?$/, safeHandler('/latest', async (msg, match) => {
     const chatId = msg.chat.id;
     const page = parseInt(match?.[1]) || 1; // 默认第1页
 
@@ -849,7 +889,7 @@ bot.onText(/\/latest(?:\s+(\d+))?/, safeHandler('/latest', async (msg, match) =>
         // 检查用户是否已认证
         const isAuthenticated = await isUserAuthenticated(chatId);
         if (!isAuthenticated) {
-            await requireAuthentication(chatId, '获取市场概览');
+            await requireAuthentication(chatId, '获取市场概览', msg);
             return;
         }
         
@@ -873,7 +913,7 @@ bot.onText(/\/latest(?:\s+(\d+))?/, safeHandler('/latest', async (msg, match) =>
 }));
 
 // 场外数据表命令
-bot.onText(/\/otctable/, safeHandler('/otctable', async (msg) => {
+bot.onText(/^\/otctable(?:@\w+)?(?:\s|$)/, safeHandler('/otctable', async (msg) => {
     const chatId = msg.chat.id;
 
     try {
@@ -882,7 +922,7 @@ bot.onText(/\/otctable/, safeHandler('/otctable', async (msg) => {
         // 检查用户是否已认证
         const isAuthenticated = await isUserAuthenticated(chatId);
         if (!isAuthenticated) {
-            await requireAuthentication(chatId, '查看场外数据表');
+            await requireAuthentication(chatId, '查看场外数据表', msg);
             return;
         }
 
@@ -906,9 +946,14 @@ bot.onText(/\/otctable/, safeHandler('/otctable', async (msg) => {
 }));
 
 // 收藏管理命令
-bot.onText(/\/favorite (.+)/, safeHandler('/favorite', async (msg, match) => {
+bot.onText(/^\/favorite(?:@\w+)?(?:\s+(.+))?$/, safeHandler('/favorite', async (msg, match) => {
     const chatId = msg.chat.id;
-    const coinSymbol = match[1].trim().toUpperCase();
+    const rawArg = match?.[1]?.trim();
+    if (!rawArg) {
+        await bot.sendMessage(chatId, '💡 请指定要收藏的币种符号，例如：`/favorite ETH`', { parse_mode: 'Markdown' });
+        return;
+    }
+    const coinSymbol = rawArg.toUpperCase();
 
     try {
         await addUser(chatId, msg.from);
@@ -916,7 +961,7 @@ bot.onText(/\/favorite (.+)/, safeHandler('/favorite', async (msg, match) => {
         // 检查用户是否已认证
         const isAuthenticated = await isUserAuthenticated(chatId);
         if (!isAuthenticated) {
-            await requireAuthentication(chatId, '收藏币种');
+            await requireAuthentication(chatId, '收藏币种', msg);
             return;
         }
         
@@ -958,9 +1003,14 @@ bot.onText(/\/favorite (.+)/, safeHandler('/favorite', async (msg, match) => {
     }
 }));
 
-bot.onText(/\/unfavorite (.+)/, safeHandler('/unfavorite', async (msg, match) => {
+bot.onText(/^\/unfavorite(?:@\w+)?(?:\s+(.+))?$/, safeHandler('/unfavorite', async (msg, match) => {
     const chatId = msg.chat.id;
-    const coinSymbol = match[1].trim().toUpperCase();
+    const rawArg = match?.[1]?.trim();
+    if (!rawArg) {
+        await bot.sendMessage(chatId, '💡 请指定要移除收藏的币种符号，例如：`/unfavorite BTC`', { parse_mode: 'Markdown' });
+        return;
+    }
+    const coinSymbol = rawArg.toUpperCase();
 
     try {
         await addUser(chatId, msg.from);
@@ -968,7 +1018,7 @@ bot.onText(/\/unfavorite (.+)/, safeHandler('/unfavorite', async (msg, match) =>
         // 检查用户是否已认证
         const isAuthenticated = await isUserAuthenticated(chatId);
         if (!isAuthenticated) {
-            await requireAuthentication(chatId, '取消收藏');
+            await requireAuthentication(chatId, '取消收藏', msg);
             return;
         }
         
@@ -991,7 +1041,7 @@ bot.onText(/\/unfavorite (.+)/, safeHandler('/unfavorite', async (msg, match) =>
     }
 }));
 
-bot.onText(/\/myfavorites/, safeHandler('/myfavorites', async (msg) => {
+bot.onText(/^\/myfavorites(?:@\w+)?(?:\s|$)/, safeHandler('/myfavorites', async (msg) => {
     const chatId = msg.chat.id;
 
     try {
@@ -1000,7 +1050,7 @@ bot.onText(/\/myfavorites/, safeHandler('/myfavorites', async (msg) => {
         // 检查用户是否已认证
         const isAuthenticated = await isUserAuthenticated(chatId);
         if (!isAuthenticated) {
-            await requireAuthentication(chatId, '查看收藏列表');
+            await requireAuthentication(chatId, '查看收藏列表', msg);
             return;
         }
         
@@ -1051,7 +1101,7 @@ bot.onText(/\/myfavorites/, safeHandler('/myfavorites', async (msg) => {
 }));
 
 // 订阅管理
-bot.onText(/\/subscribe/, safeHandler('/subscribe', async (msg) => {
+bot.onText(/^\/subscribe(?:@\w+)?(?:\s|$)/, safeHandler('/subscribe', async (msg) => {
     const chatId = msg.chat.id;
 
     try {
@@ -1086,12 +1136,13 @@ bot.onText(/\/subscribe/, safeHandler('/subscribe', async (msg) => {
     }
 }));
 
-bot.onText(/\/unsubscribe/, safeHandler('/unsubscribe', async (msg) => {
+bot.onText(/^\/unsubscribe(?:@\w+)?(?:\s|$)/, safeHandler('/unsubscribe', async (msg) => {
     const chatId = msg.chat.id;
 
     try {
         await addUser(chatId, msg.from);
         await setUserSubscription(chatId, false);
+        clearUserSnapshot(chatId);
         
         await bot.sendMessage(chatId, '✅ 已取消订阅。您将不再收到自动通知。\n\n使用 /subscribe 可重新订阅。');
         
@@ -1101,7 +1152,7 @@ bot.onText(/\/unsubscribe/, safeHandler('/unsubscribe', async (msg) => {
     }
 }));
 
-bot.onText(/\/status/, safeHandler('/status', async (msg) => {
+bot.onText(/^\/status(?:@\w+)?(?:\s|$)/, safeHandler('/status', async (msg) => {
     const chatId = msg.chat.id;
 
     try {
@@ -1110,7 +1161,7 @@ bot.onText(/\/status/, safeHandler('/status', async (msg) => {
         // 检查用户是否已认证
         const isAuthenticated = await isUserAuthenticated(chatId);
         if (!isAuthenticated) {
-            await requireAuthentication(chatId, '查看状态');
+            await requireAuthentication(chatId, '查看状态', msg);
             return;
         }
         
@@ -1152,7 +1203,7 @@ bot.onText(/\/status/, safeHandler('/status', async (msg) => {
 }));
 
 // 管理员命令 - 手动触发检查
-bot.onText(/\/admin_check/, safeHandler('/admin_check', async (msg) => {
+bot.onText(/^\/admin_check(?:@\w+)?(?:\s|$)/, safeHandler('/admin_check', async (msg) => {
     const chatId = msg.chat.id;
     const adminChatIds = process.env.ADMIN_CHAT_IDS ? 
         process.env.ADMIN_CHAT_IDS.split(',').map(id => parseInt(id.trim())) : 
@@ -1176,7 +1227,7 @@ bot.onText(/\/admin_check/, safeHandler('/admin_check', async (msg) => {
 }));
 
 // 管理员统计命令
-bot.onText(/\/admin_stats/, safeHandler('/admin_stats', async (msg) => {
+bot.onText(/^\/admin_stats(?:@\w+)?(?:\s|$)/, safeHandler('/admin_stats', async (msg) => {
     const chatId = msg.chat.id;
     const adminChatIds = process.env.ADMIN_CHAT_IDS ? 
         process.env.ADMIN_CHAT_IDS.split(',').map(id => parseInt(id.trim())) : 
@@ -1189,16 +1240,19 @@ bot.onText(/\/admin_stats/, safeHandler('/admin_stats', async (msg) => {
 
     try {
         const stats = await getBotStats();
+        const activeRatio = stats.totalUsers > 0
+            ? (stats.subscribedUsers / stats.totalUsers * 100).toFixed(1)
+            : '0.0';
         
         const message = `
 📊 *机器人统计*
 
 👥 总用户数：${stats.totalUsers}
 🔔 订阅用户数：${stats.subscribedUsers}
-⭐ 总收藏数：${stats.totalFavorites}
+🔑 已绑定账户数：${stats.authenticatedUsers}
 📨 今日通知数：${stats.todayNotifications}
 
-💡 活跃用户比例：${(stats.subscribedUsers / stats.totalUsers * 100).toFixed(1)}%
+💡 活跃用户比例：${activeRatio}%
         `;
         
         await bot.sendMessage(chatId, message, { parse_mode: 'Markdown' });
@@ -1211,7 +1265,12 @@ bot.onText(/\/admin_stats/, safeHandler('/admin_stats', async (msg) => {
 // 获取机器人统计信息
 function getBotStats() {
     return new Promise((resolve, reject) => {
-        const today = new Date().toISOString().split('T')[0];
+        const today = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Australia/Sydney',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).format(new Date());
         
         db.serialize(() => {
             let stats = {};
@@ -1226,13 +1285,13 @@ function getBotStats() {
                     if (err) return reject(err);
                     stats.subscribedUsers = row.count;
                     
-                    // 总收藏数
-                    db.get(`SELECT COUNT(*) as count FROM user_favorites`, [], (err, row) => {
+                    // 已绑定 Dashboard 账户数（替代已废弃的本地 user_favorites 表）
+                    db.get(`SELECT COUNT(*) as count FROM user_credentials`, [], (err, row) => {
                         if (err) return reject(err);
-                        stats.totalFavorites = row.count;
+                        stats.authenticatedUsers = row.count;
                         
-                        // 今日通知数
-                        db.get(`SELECT COUNT(*) as count FROM notification_history WHERE DATE(created_at) = ?`, 
+                        // 今日通知数（按通知业务日期统计，与 Australia/Sydney 调度器对齐）
+                        db.get(`SELECT COUNT(*) as count FROM notification_history WHERE notification_date = ?`, 
                             [today], (err, row) => {
                                 if (err) return reject(err);
                                 stats.todayNotifications = row.count;
@@ -1368,22 +1427,12 @@ bot.on('callback_query', safeHandler('callback_query', async (callbackQuery) => 
             let order = 'desc';
             let page = 1;
 
-            if (data.startsWith('otc_sort_')) {
-                // 格式: otc_sort_{sortBy}_{order}_{page}
-                const parts = data.split('_');
-                if (parts.length >= 5) {
-                    sortBy = parts[2];
-                    order = parts[3];
-                    page = parseInt(parts[4]) || 1;
-                }
-            } else if (data.startsWith('otc_page_')) {
-                // 格式: otc_page_{sortBy}_{order}_{page}
-                const parts = data.split('_');
-                if (parts.length >= 5) {
-                    sortBy = parts[2];
-                    order = parts[3];
-                    page = parseInt(parts[4]) || 1;
-                }
+            // 使用正则从尾部提取 _(asc|desc)_(\d+)，中间完整保留含下划线的字段名（如 otc_index / explosion_index / schelling_point）
+            const callbackMatch = data.match(/^otc_(?:sort|page)_(.+)_(asc|desc)_(\d+)$/);
+            if (callbackMatch) {
+                sortBy = callbackMatch[1];
+                order = callbackMatch[2];
+                page = parseInt(callbackMatch[3], 10) || 1;
             }
 
             // 生成新数据
@@ -1411,7 +1460,7 @@ bot.on('callback_query', safeHandler('callback_query', async (callbackQuery) => 
 
             if (data.startsWith('otc_sort_')) {
                 await bot.answerCallbackQuery(callbackQuery.id, {
-                    text: `已切换为${sortLabels[sortBy]}${orderLabel}排序`
+                    text: `已切换为${sortLabels[sortBy] || sortBy}${orderLabel}排序`
                 });
             } else {
                 await bot.answerCallbackQuery(callbackQuery.id, { text: `已切换到第${page}页` });
@@ -1427,5 +1476,28 @@ bot.on('callback_query', safeHandler('callback_query', async (callbackQuery) => 
         }
     }
 }));
+
+// 优雅关闭：停止长轮询并关闭 SQLite 连接，防止容器重启产生 409 Conflict 和 WAL 未刷盘
+let shuttingDown = false;
+async function shutdownBot(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}, stopping Telegram bot...`);
+    try {
+        await bot.stopPolling();
+    } catch (err) {
+        console.error('Error stopping bot polling:', err.message);
+    }
+    await new Promise((resolve) => {
+        db.close((err) => {
+            if (err) console.error('Error closing bot database:', err.message);
+            resolve();
+        });
+    });
+    process.exit(0);
+}
+
+process.on('SIGTERM', () => shutdownBot('SIGTERM'));
+process.on('SIGINT', () => shutdownBot('SIGINT'));
 
 module.exports = { bot, db };

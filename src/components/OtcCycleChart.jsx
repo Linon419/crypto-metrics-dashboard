@@ -226,7 +226,9 @@ function OtcCycleChart({
     if (!isYahooFinanceSource) return () => {};
 
     const timer = window.setInterval(() => {
-      loadChartData({ refresh: true, silent: true });
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadChartData({ refresh: true, silent: true });
+      }
     }, YAHOO_FINANCE_REFRESH_INTERVAL_MS);
 
     return () => window.clearInterval(timer);
@@ -247,6 +249,7 @@ function OtcCycleChart({
       return;
     }
 
+    const activeSeqAtStart = loadRequestSeqRef.current;
     loadingOlderRef.current = true;
     setExpandingLeft(true);
     setError(null);
@@ -260,6 +263,9 @@ function OtcCycleChart({
         request.includePrePost = includePrePost;
       }
       const result = await fetchCoinKlines(symbol, request);
+      // 如果期间切换了周期或币种，丢弃过期的向左扩展响应，防止污染新周期数据
+      if (loadRequestSeqRef.current !== activeSeqAtStart) return;
+
       const incomingKlines = (result?.klines || []).filter((kline) => {
         if (lowerBoundary === null) return true;
         const openTime = new Date(kline.openTime).getTime();
@@ -288,6 +294,7 @@ function OtcCycleChart({
           startDate: expandedRange.startDate,
           endDate: endDate || expandedRange.endDate,
         });
+        if (loadRequestSeqRef.current !== activeSeqAtStart) return;
         setMetrics(current => mergeMetricsByVersion(
           current,
           Array.isArray(metricResult) ? metricResult : [],
@@ -295,10 +302,14 @@ function OtcCycleChart({
       }
       setKlines(expandedKlines);
     } catch (err) {
-      setError(err.message || '向左扩展K线失败');
+      if (loadRequestSeqRef.current === activeSeqAtStart) {
+        setError(err.message || '向左扩展K线失败');
+      }
     } finally {
-      loadingOlderRef.current = false;
-      setExpandingLeft(false);
+      if (loadRequestSeqRef.current === activeSeqAtStart) {
+        loadingOlderRef.current = false;
+        setExpandingLeft(false);
+      }
     }
   }, [endDate, expandingLeft, includePrePost, isYahooFinanceSource, klines, selectedPeriod.value, setKlines, startDate, symbol, updateHasMoreLeft, useLatestKlineWindow]);
 

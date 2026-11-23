@@ -6,6 +6,27 @@ require('dotenv').config();
 
 const API_BASE_URL = process.env.API_BASE_URL || 'http://localhost:3001/api';
 const REQUEST_TIMEOUT_MS = Number(process.env.BOT_API_TIMEOUT_MS) || 20000;
+const DEFAULT_TOKEN_TTL_MS = 6 * 24 * 60 * 60 * 1000;
+const TOKEN_REFRESH_BUFFER_MS = 60 * 60 * 1000; // 提前 1 小时刷新
+
+function resolveTokenExpiryFromJwt(token) {
+    if (typeof token === 'string') {
+        const parts = token.split('.');
+        if (parts.length === 3) {
+            try {
+                const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+                if (typeof payload?.exp === 'number' && Number.isFinite(payload.exp)) {
+                    const expMs = payload.exp * 1000;
+                    const bufferedMs = expMs - TOKEN_REFRESH_BUFFER_MS;
+                    return new Date(bufferedMs > Date.now() ? bufferedMs : expMs);
+                }
+            } catch {
+                // fall back to default TTL
+            }
+        }
+    }
+    return new Date(Date.now() + DEFAULT_TOKEN_TTL_MS);
+}
 
 function resolveEncryptionKey() {
     if (process.env.ENCRYPTION_KEY) {
@@ -127,15 +148,21 @@ class UserAuth {
         ]).toString('utf8');
     }
 
-    // 存储用户凭据
-    static saveUserCredentials(chatId, username, password) {
+    // 存储用户凭据（保留已存在的有效 jwt_token，避免 INSERT OR REPLACE 将 token 抹空）
+    static saveUserCredentials(chatId, username, password, { token = null, tokenExpiresAt = null } = {}) {
         return new Promise((resolve, reject) => {
             const passwordHash = this.encrypt(password);
-            
-            this.db.run(`INSERT OR REPLACE INTO user_credentials 
-                    (chat_id, dashboard_username, dashboard_password_hash, updated_at) 
-                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)`,
-                [chatId, username, passwordHash],
+
+            this.db.run(`INSERT INTO user_credentials
+                    (chat_id, dashboard_username, dashboard_password_hash, jwt_token, token_expires_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(chat_id) DO UPDATE SET
+                        dashboard_username = excluded.dashboard_username,
+                        dashboard_password_hash = excluded.dashboard_password_hash,
+                        jwt_token = COALESCE(excluded.jwt_token, user_credentials.jwt_token),
+                        token_expires_at = COALESCE(excluded.token_expires_at, user_credentials.token_expires_at),
+                        updated_at = CURRENT_TIMESTAMP`,
+                [chatId, username, passwordHash, token, tokenExpiresAt],
                 function(err) {
                     if (err) reject(err);
                     else resolve(true);
@@ -222,7 +249,7 @@ class UserAuth {
             }, { timeout: REQUEST_TIMEOUT_MS });
 
             const token = response.data.token;
-            const expiresAt = new Date(Date.now() + 6 * 24 * 60 * 60 * 1000); // 6天后过期
+            const expiresAt = resolveTokenExpiryFromJwt(token);
             
             // 更新数据库中的token
             await this.updateUserToken(chatId, token, expiresAt.toISOString());
@@ -230,6 +257,7 @@ class UserAuth {
             return {
                 success: true,
                 token: token,
+                tokenExpiresAt: expiresAt.toISOString(),
                 user: response.data.user
             };
         } catch (error) {
@@ -240,6 +268,21 @@ class UserAuth {
                 status: error.response?.status || null
             };
         }
+    }
+
+    static runSingleFlightLogin(chatId, loginFn) {
+        this.inFlightLogins = this.inFlightLogins || new Map();
+        const key = String(chatId);
+        if (this.inFlightLogins.has(key)) {
+            return this.inFlightLogins.get(key);
+        }
+        const promise = Promise.resolve()
+            .then(loginFn)
+            .finally(() => {
+                this.inFlightLogins.delete(key);
+            });
+        this.inFlightLogins.set(key, promise);
+        return promise;
     }
 
     // 获取用户的有效token
@@ -254,7 +297,15 @@ class UserAuth {
             // 检查token是否过期
             if (!credentials.token || this.isTokenExpired(credentials.tokenExpiresAt)) {
                 console.log(`Token expired for user ${chatId}, attempting to refresh...`);
-                return await this.loginUser(chatId, credentials.username, credentials.password);
+                const loginResult = await this.runSingleFlightLogin(
+                    chatId,
+                    () => this.loginUser(chatId, credentials.username, credentials.password)
+                );
+                // 凭据已失效（改密/封禁/删除）时立即清除，防止定时任务每 2 分钟重撞触发 429 锁死 IP
+                if (!loginResult.success && [401, 403].includes(loginResult.status)) {
+                    await this.clearUserCredentials(chatId);
+                }
+                return loginResult;
             }
 
             return {
@@ -273,10 +324,15 @@ class UserAuth {
         const tokenResult = await this.getValidToken(chatId);
         
         if (!tokenResult.success) {
-            throw new Error(tokenResult.error);
+            const authError = new Error(tokenResult.error);
+            if (tokenResult.status) {
+                authError.status = tokenResult.status;
+                authError.authFailure = true;
+            }
+            throw authError;
         }
 
-        return axios.create({
+        const instance = axios.create({
             baseURL: API_BASE_URL,
             // 不设超时会让单次卡住的请求永远悬着，定时任务随后不断叠加新执行
             timeout: REQUEST_TIMEOUT_MS,
@@ -285,6 +341,20 @@ class UserAuth {
                 'Content-Type': 'application/json'
             }
         });
+
+        // 接收服务端滑动续期头，静默延长存储的 Token 有效期
+        instance.interceptors.response.use((response) => {
+            const renewedToken = response?.headers?.['x-renewed-token'];
+            if (renewedToken) {
+                const expiresAt = resolveTokenExpiryFromJwt(renewedToken);
+                this.updateUserToken(chatId, renewedToken, expiresAt.toISOString()).catch((err) => {
+                    console.warn(`Failed to persist renewed token for user ${chatId}:`, err.message);
+                });
+            }
+            return response;
+        });
+
+        return instance;
     }
 
     static async executeAuthenticatedRequest(axiosInstance, method, endpoint, data = null) {
@@ -305,7 +375,10 @@ class UserAuth {
     static async refreshUserLogin(chatId) {
         const credentials = await this.getUserCredentials(chatId);
         if (!credentials) return { success: false, error: 'No credentials stored' };
-        return this.loginUser(chatId, credentials.username, credentials.password);
+        return this.runSingleFlightLogin(
+            chatId,
+            () => this.loginUser(chatId, credentials.username, credentials.password)
+        );
     }
 
     // 由 bot.js 注册的用户通知回调（chatId, message) => Promise

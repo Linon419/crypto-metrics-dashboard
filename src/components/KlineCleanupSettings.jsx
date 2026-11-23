@@ -28,6 +28,7 @@ const { Text, Title } = Typography;
 
 const MARKET_OPTIONS = [
   { value: 'yahoo_finance', label: 'Yahoo Finance' },
+  { value: 'china_futures_sina', label: '新浪国内期货' },
   { value: 'binance_usdm_perpetual', label: 'Binance U 本位' },
   { value: 'binance_spot', label: 'Binance 现货' },
   { value: 'deribit_btc_dvol', label: 'Deribit BTC DVOL' },
@@ -159,6 +160,7 @@ function KlineCleanupSettings() {
             <Form.Item
               label="映射代码"
               name="tradingSymbol"
+              dependencies={['coinSymbol']}
               rules={[{
                 validator: async (_, value) => {
                   const coinSymbol = form.getFieldValue('coinSymbol');

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactECharts from 'echarts-for-react';
 import { Alert, Button, Spin, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
@@ -26,6 +26,7 @@ function OptionsVolatilityChart() {
   const [error, setError] = useState(null);
   const [history, setHistory] = useState(null);
   const [periodKey, setPeriodKey] = useState('1h');
+  const requestSeqRef = useRef(0);
 
   const selectedPeriod = useMemo(
     () => VOLATILITY_PERIODS.find(period => period.key === periodKey) || VOLATILITY_PERIODS[1],
@@ -33,6 +34,8 @@ function OptionsVolatilityChart() {
   );
 
   const loadHistory = useCallback(async ({ refresh = false } = {}) => {
+    const requestSeq = requestSeqRef.current + 1;
+    requestSeqRef.current = requestSeq;
     setLoading(true);
     setError(null);
     try {
@@ -41,11 +44,15 @@ function OptionsVolatilityChart() {
         lookbackHours: selectedPeriod.lookbackHours,
         resolution: selectedPeriod.resolution,
       });
+      if (requestSeqRef.current !== requestSeq) return;
       setHistory(response.data);
     } catch (err) {
+      if (requestSeqRef.current !== requestSeq) return;
       setError(err.message || 'BTC 隐含波动率历史加载失败');
     } finally {
-      setLoading(false);
+      if (requestSeqRef.current === requestSeq) {
+        setLoading(false);
+      }
     }
   }, [selectedPeriod.lookbackHours, selectedPeriod.resolution]);
 

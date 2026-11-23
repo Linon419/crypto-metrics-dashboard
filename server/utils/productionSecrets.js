@@ -16,6 +16,8 @@ const KNOWN_BAD_SECRETS = new Set([
   'your-secret-key-should-be-in-env-file',
   'fallback-dev-secret-key-change-in-production',
   'your-secret-key',
+  'fallback-dev-secret-key-change-in-production',
+  'local-one-click-dashboard-secret-change-me-2026',
 ]);
 
 // 模板占位值特征。随机生成的密钥命中这些模式的概率可忽略

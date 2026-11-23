@@ -68,6 +68,20 @@ function run() {
     '2026-05-20 00:01'
   );
 
+  // 回归：带年份点号格式（2024.5.9）不得被切出 24.5 拼成非法日期，且显式历史年份不得被篡改为当年
+  assert.strictEqual(
+    validateAndFixDate('2024-05-09', '2024.5.9\nBTC场外指数1200', 2026),
+    '2024-05-09'
+  );
+  assert.strictEqual(
+    validateAndFixDate('2024-05-09', '2024-05-09\nBTC场外指数1200', 2026),
+    '2024-05-09'
+  );
+  assert.strictEqual(
+    validateAndFixDate('2026-09-05', '5.9\nBTC场外指数1200', 2026),
+    '2026-05-09'
+  );
+
   assert.strictEqual(
     typeof getDefaultPrompt,
     'function',

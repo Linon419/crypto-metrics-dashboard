@@ -5,7 +5,12 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 // 确保环境变量从根目录加载
-require('dotenv').config();
+require('dotenv').config({ path: path.join(__dirname, '.env') });
+
+const localPort = process.env.PORT || '3001';
+if (!process.env.API_PUBLIC_HOST) {
+  process.env.API_PUBLIC_HOST = `http://localhost:${localPort}`;
+}
 
 // 环境变量可以作为 AI 配置回退；服务启动后也可在 Admin 中保存配置。
 if (!process.env.OPENAI_API_KEY && !process.env.DEEPSEEK_API_KEY) {
@@ -16,7 +21,7 @@ console.log('✅ 环境变量加载成功');
 console.log('🚀 启动加密货币指标仪表板服务器...');
 
 // 启动服务器进程
-const serverProcess = spawn('node', ['server/index.js'], {
+const serverProcess = spawn(process.execPath, ['server/index.js'], {
   stdio: 'inherit',
   env: { ...process.env }, // 传递所有环境变量
   cwd: __dirname // 确保工作目录是项目根目录
@@ -27,9 +32,9 @@ serverProcess.on('error', (error) => {
   process.exit(1);
 });
 
-serverProcess.on('exit', (code) => {
-  console.log(`服务器进程退出，代码: ${code}`);
-  process.exit(code);
+serverProcess.on('exit', (code, signal) => {
+  console.log(`服务器进程退出，代码: ${code ?? signal}`);
+  process.exit(typeof code === 'number' ? code : 1);
 });
 
 // 优雅关闭处理

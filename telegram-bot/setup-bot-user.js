@@ -49,8 +49,10 @@ async function setupBotUser() {
             console.log(`角色: ${response.data.user.role}`);
             
         } catch (registerError) {
-            if (registerError.response?.status === 400 && registerError.response?.data?.error?.includes('already exists')) {
-                console.log('ℹ️  用户已存在，尝试登录验证...');
+            const status = registerError.response?.status;
+            const errMsg = registerError.response?.data?.error || '';
+            if (status === 409 || status === 403 || (status === 400 && errMsg.includes('already exists'))) {
+                console.log('ℹ️  注册关闭或用户已存在，尝试直接登录验证凭据...');
                 
                 // 尝试登录验证凭据
                 try {

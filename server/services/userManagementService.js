@@ -218,6 +218,12 @@ async function deleteManagedUser(models, actor, userId, request = {}) {
     if (!user) throw createStatusError('用户不存在', 404);
     await assertAdminContinuity(UserModel, user, { role: user.role, status: 'deleted' }, transaction);
     const target = serializeManagedUser(user);
+    if (models.UserFavoriteModel?.destroy) {
+      await models.UserFavoriteModel.destroy({ where: { user_id: id }, transaction });
+    }
+    if (models.NotificationModel?.destroy) {
+      await models.NotificationModel.destroy({ where: { user_id: id }, transaction });
+    }
     await user.destroy({ transaction });
     await writeUserAuditLog(models, {
       actor,

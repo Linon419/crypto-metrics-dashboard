@@ -71,10 +71,14 @@ describe('coinLogos', () => {
     expect(getCoinLogoUrl('GLW')).toContain('/api/logos/GLW');
   });
 
-  test('keeps manually configured remote logos on the backend route', () => {
+  test('keeps manually configured remote logos on the backend route with cache-busting hash', () => {
     window.runtimeConfig = { BRANDFETCH_CLIENT_ID: 'client-123' };
 
-    expect(getCoinLogoUrl('GLW', 'https://example.com/glw.png')).toContain('/api/logos/GLW');
+    const firstUrl = getCoinLogoUrl('GLW', 'https://example.com/glw-v1.png');
+    const secondUrl = getCoinLogoUrl('GLW', 'https://example.com/glw-v2.png');
+    expect(firstUrl).toContain('/api/logos/GLW');
+    expect(secondUrl).toContain('/api/logos/GLW');
+    expect(firstUrl).not.toBe(secondUrl);
   });
 
   test('keeps data and blob logo URLs inline', () => {

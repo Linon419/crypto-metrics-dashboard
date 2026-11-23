@@ -6,7 +6,7 @@ WORKDIR /app
 COPY package*.json ./
 
 # 安装依赖
-RUN npm ci --only=production
+RUN npm ci --omit=dev
 
 # 复制源码
 COPY . .
@@ -17,8 +17,5 @@ RUN mkdir -p /app/data
 # 设置时区
 ENV TZ=Asia/Shanghai
 
-# 暴露端口（虽然这个机器人不需要端口，但保留以备将来使用）
-EXPOSE 3000
-
-# 启动应用
-CMD ["npm", "start"]
+# 启动应用（直接运行 node 以便信号直达进程触发优雅退出）
+CMD ["node", "bot.js"]

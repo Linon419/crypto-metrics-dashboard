@@ -8,6 +8,14 @@ import {
   submitRawData,
 } from '../../services/api';
 
+jest.mock('react-router-dom', () => {
+  const React = require('react');
+  return {
+    Link: ({ children, to, ...props }) => <a href={to} {...props}>{children}</a>,
+    useNavigate: () => jest.fn(),
+  };
+}, { virtual: true });
+
 jest.mock('../../services/api', () => ({
   exportAllData: jest.fn(),
   fetchOpenAIModelSettings: jest.fn(),

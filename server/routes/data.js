@@ -36,18 +36,19 @@ const {
 
 // --- 路由：处理原始数据输入并存储 ---
 router.post('/input', requireAdminOrAgentWriter, async (req, res) => {
-  const { rawData, clientTimezoneOffsetMinutes } = req.body;
+  const body = req.body || {};
+  const { rawData, clientTimezoneOffsetMinutes } = body;
   if (!rawData || typeof rawData !== 'string' || rawData.trim() === '') {
     return res.status(400).json({ success: false, error: 'Raw data is required and must be a non-empty string' });
   }
   // 可选：只替换本次解析用的模型名，供应商/地址/密钥仍用 Admin 设置；不传就用默认模型
   let model = null;
-  if (req.body.model !== undefined && req.body.model !== null && req.body.model !== '') {
-    if (typeof req.body.model !== 'string') {
+  if (body.model !== undefined && body.model !== null && body.model !== '') {
+    if (typeof body.model !== 'string') {
       return res.status(400).json({ success: false, error: 'model must be a string' });
     }
     try {
-      ({ model } = validateOpenAIModelSettings({ model: req.body.model }));
+      ({ model } = validateOpenAIModelSettings({ model: body.model }));
     } catch (validationError) {
       return res.status(400).json({ success: false, error: validationError.message });
     }
@@ -161,7 +162,8 @@ router.get('/latest', async (req, res) => {
     const commonIncludeCoin = {
       model: Coin,
       as: 'coin',
-      attributes: ['id', 'symbol', 'name', 'current_price', 'logo_url']
+      attributes: ['id', 'symbol', 'name', 'current_price', 'logo_url'],
+      required: true,
     };
 
     const latestDayMetrics = await DailyMetric.findAll({
@@ -213,22 +215,39 @@ router.get('/latest', async (req, res) => {
       };
     });
 
-    // 为每个指标异步计算周期质量
-    await Promise.all(metricsWithComparison.map(async (metric) => {
-        const calculatedQuality = await calculatePeriodQuality(metric.coin_id);
-        metric.period_quality = calculatedQuality;
-    }));
-
-    const latestHistoryMap = await getRecentMetricHistoryMap(
+    // 单次批量预取截止到 latestDate 的 365 天历史并去重（基于数据日期锚点而非系统时钟，兼容 starter demo / 归档库），消除 40+ 次 N+1 查询
+    const latestAnchorDate = new Date(`${latestDate}T00:00:00.000Z`);
+    const lookbackDateStr = Number.isFinite(latestAnchorDate.getTime())
+      ? (() => {
+        latestAnchorDate.setUTCDate(latestAnchorDate.getUTCDate() - (QUALITY_LOOKBACK_DAYS + 30));
+        return latestAnchorDate.toISOString().slice(0, 10);
+      })()
+      : null;
+    const qualityHistoryMap = await getQualityHistoryMapForCoins(
       metricsWithComparison.map(metric => metric.coin_id),
-      latestDate
+      {
+        fromDate: lookbackDateStr,
+        upToDate: latestDate,
+        limitDays: QUALITY_LOOKBACK_DAYS,
+      }
     );
-    metricsWithComparison.forEach(metric => {
+
+    await Promise.all(metricsWithComparison.map(async (metric) => {
+      const history = qualityHistoryMap.get(Number(metric.coin_id)) || [];
+      if (history.length >= 2) {
+        metric.period_quality = await calculatePeriodQualityForDate(
+          metric.coin_id,
+          history[0].date,
+          history
+        );
+      } else {
+        metric.period_quality = '数据不足';
+      }
       metric.strategy_signal = evaluateStrategySignal(buildStrategyInput(
         metric,
-        latestHistoryMap.get(metric.coin_id) || []
+        history.slice(0, 4)
       ));
-    });
+    }));
 
     let liquidity = await LiquidityOverview.findOne({
       where: buildDateVersionWhere(latestDate, latestMetricDateEntry),
@@ -300,7 +319,11 @@ router.get('/latest', async (req, res) => {
 
 
 // 进退场期质量评估已抽至 utils/periodQualityEvaluation，此处仅保留引入
-const { calculatePeriodQuality, calculatePeriodQualityForDate } = require('../utils/periodQualityEvaluation');
+const {
+  calculatePeriodQuality,
+  calculatePeriodQualityForDate,
+  getQualityHistoryMapForCoins,
+} = require('../utils/periodQualityEvaluation');
 
 
 // --- 路由：导出所有数据 ---
@@ -343,7 +366,9 @@ router.get('/export-all', requireAdmin, async (req, res) => {
         const latestTrendingForExport = allTrendingCoinsHistory.filter(t => t.date === dateRange.endDate);
         latestProcessedData = {
             date: dateRange.endDate,
-            metrics: latestMetricsForExport.map(m => ({ ...m.toJSON(), coin: m.coin.toJSON() })), // 确保 coin 被正确序列化
+            metrics: latestMetricsForExport
+              .filter(m => Boolean(m.coin))
+              .map(m => ({ ...m.toJSON(), coin: typeof m.coin?.toJSON === 'function' ? m.coin.toJSON() : m.coin })),
             liquidity: latestLiquidityForExport || null,
             optionTuning: serializeOptionTuning(latestOptionTuningForExport),
             trendingCoins: latestTrendingForExport,
@@ -609,7 +634,8 @@ router.get('/by-date/:date', async (req, res) => {
       include: [{
         model: Coin,
         as: 'coin',
-        attributes: ['id', 'symbol', 'name', 'current_price', 'logo_url']
+        attributes: ['id', 'symbol', 'name', 'current_price', 'logo_url'],
+        required: true,
       }],
       order: [['coin_id', 'ASC']]
     });
@@ -632,7 +658,8 @@ router.get('/by-date/:date', async (req, res) => {
         include: [{
           model: Coin,
           as: 'coin',
-          attributes: ['id', 'symbol']
+          attributes: ['id', 'symbol'],
+          required: true,
         }]
       });
     }
@@ -640,8 +667,27 @@ router.get('/by-date/:date', async (req, res) => {
     // 创建前一天数据的映射
     const previousDataMap = {};
     previousMetrics.forEach(metric => {
-      previousDataMap[metric.coin.symbol] = metric;
+      if (metric.coin?.symbol) {
+        previousDataMap[metric.coin.symbol] = metric;
+      }
     });
+
+    // 批量预取所有当日币种截止到 date 的去重历史数据（先按日去重再截断 365 天，避免同日多版本截短窗口 & N+1 查询）
+    const lookbackStartObj = new Date(`${date}T00:00:00.000Z`);
+    const lookbackStartStr = Number.isFinite(lookbackStartObj.getTime())
+      ? (() => {
+        lookbackStartObj.setUTCDate(lookbackStartObj.getUTCDate() - (QUALITY_LOOKBACK_DAYS + 30));
+        return lookbackStartObj.toISOString().slice(0, 10);
+      })()
+      : null;
+    const historyByCoinMap = await getQualityHistoryMapForCoins(
+      metricsForDate.map(m => m.coin_id),
+      {
+        fromDate: lookbackStartStr,
+        upToDate: date,
+        limitDays: QUALITY_LOOKBACK_DAYS,
+      }
+    );
 
     // 处理数据，添加变化百分比和完整质量判断
     const processedCoins = await Promise.all(metricsForDate.map(async (metric) => {
@@ -656,21 +702,9 @@ router.get('/by-date/:date', async (req, res) => {
 
       // 计算完整的历史质量判断
       let periodQuality = '数据不足';
-      let historicalMetrics = [];
+      const historicalMetrics = historyByCoinMap.get(Number(coin.id)) || [];
       try {
-        // 获取该币种截止到指定日期的历史数据
-        historicalMetrics = await DailyMetric.findAll({
-          where: {
-            coin_id: coin.id,
-            date: { [Op.lte]: date } // 只使用指定日期及之前的数据
-          },
-          order: [['date', 'DESC'], ['timestamp', 'DESC'], ['id', 'DESC']],
-          limit: QUALITY_LOOKBACK_DAYS,
-          raw: true
-        });
-
         if (historicalMetrics.length >= 2) {
-          // 使用完整的质量判断算法，但基于历史数据
           periodQuality = await calculatePeriodQualityForDate(coin.id, date, historicalMetrics);
         }
       } catch (error) {
@@ -713,25 +747,46 @@ router.get('/by-date/:date', async (req, res) => {
         // 完整的质量判断
         period_quality: periodQuality,
         risk_notes: buildPeriodRiskNotes(metric)
-      }, historicalMetrics);
+      }, historicalMetrics.slice(0, 4));
     }));
 
     // 获取流动性概况
-    const liquidityOverview = await LiquidityOverview.findOne({
+    let liquidityOverview = await LiquidityOverview.findOne({
       where: buildDateVersionWhere(date, selectedVersion),
       order: [['timestamp', 'DESC'], ['id', 'DESC']]
     });
+    if (!liquidityOverview) {
+      liquidityOverview = await LiquidityOverview.findOne({
+        where: { date },
+        order: [['timestamp', 'DESC'], ['id', 'DESC']]
+      });
+    }
 
-    const optionTuning = OptionTuning ? await OptionTuning.findOne({
-      where: buildDateVersionWhere(date, selectedVersion),
-      order: [['timestamp', 'DESC'], ['id', 'DESC']]
-    }) : null;
+    let optionTuning = null;
+    if (OptionTuning) {
+      optionTuning = await OptionTuning.findOne({
+        where: buildDateVersionWhere(date, selectedVersion),
+        order: [['timestamp', 'DESC'], ['id', 'DESC']]
+      });
+      if (!optionTuning) {
+        optionTuning = await OptionTuning.findOne({
+          where: { date },
+          order: [['timestamp', 'DESC'], ['id', 'DESC']]
+        });
+      }
+    }
 
     // 获取热门币种
-    const trendingCoins = await TrendingCoin.findAll({
+    let trendingCoins = await TrendingCoin.findAll({
       where: buildDateVersionWhere(date, selectedVersion),
       order: [['symbol', 'ASC']]
     });
+    if (trendingCoins.length === 0) {
+      trendingCoins = await TrendingCoin.findAll({
+        where: { date },
+        order: [['symbol', 'ASC']]
+      });
+    }
 
     const response = {
       success: true,

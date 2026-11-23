@@ -12,7 +12,7 @@
     "node-telegram-bot-api": "^0.66.0",
     "axios": "^1.9.0",
     "dotenv": "^16.5.0",
-    "node-cron": "^3.0.3",
+    "node-cron": "^4.2.1",
     "sqlite3": "^5.1.7"
   },
   "keywords": ["telegram", "bot", "crypto", "monitoring"],

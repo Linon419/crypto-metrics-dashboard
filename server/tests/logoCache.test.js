@@ -4,8 +4,10 @@ const os = require('os');
 const path = require('path');
 
 const {
+  buildFallbackLogoSvg,
   getLogoResponse,
   getRemoteLogoUrl,
+  isSafeExternalLogoUrl,
 } = require('../utils/logoCache');
 
 async function run() {
@@ -38,6 +40,20 @@ async function run() {
       getRemoteLogoUrl('BTC', 'not a domain'),
       'https://assets.coincap.io/assets/icons/btc@2x.png'
     );
+    // SSRF 防护：内网/回环/云元数据地址必须被拦截，回退到安全的默认图标源
+    assert.strictEqual(isSafeExternalLogoUrl('http://127.0.0.1:3001/secret'), false);
+    assert.strictEqual(isSafeExternalLogoUrl('http://localhost/admin'), false);
+    assert.strictEqual(isSafeExternalLogoUrl('http://169.254.169.254/latest/meta-data/'), false);
+    assert.strictEqual(isSafeExternalLogoUrl('http://192.168.1.1/logo.png'), false);
+    assert.strictEqual(isSafeExternalLogoUrl('http://[::1]/logo.png'), false);
+    assert.strictEqual(isSafeExternalLogoUrl('https://cdn.example.com/logo.png'), true);
+    assert.strictEqual(
+      getRemoteLogoUrl('BTC', 'http://127.0.0.1:8080/internal.png'),
+      'https://assets.coincap.io/assets/icons/btc@2x.png'
+    );
+    // XML 转义：特殊字符不得破坏 SVG 结构
+    const escapedSvg = buildFallbackLogoSvg('A<&>');
+    assert.ok(escapedSvg.includes('A&lt;&amp;&gt;'));
 
     const aaoiLogo = await getLogoResponse('AAOI', { cacheDir: tempDir });
     assert.strictEqual(aaoiLogo.contentType, 'image/svg+xml; charset=utf-8');

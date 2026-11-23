@@ -17,10 +17,12 @@ function log(message) {
 function parseEnvValue(value) {
   const trimmed = value.trim();
   const quote = trimmed[0];
-  if ((quote === '"' || quote === "'") && trimmed.endsWith(quote)) {
+  if ((quote === '"' || quote === "'") && trimmed.endsWith(quote) && trimmed.length >= 2) {
     return trimmed.slice(1, -1);
   }
-  return trimmed;
+  // 未加引号时剥除行尾 # 注释（与 dotenv 行为对齐）
+  const commentIndex = trimmed.search(/\s+#/);
+  return commentIndex >= 0 ? trimmed.slice(0, commentIndex).trim() : trimmed;
 }
 
 function loadRootEnv() {
@@ -57,7 +59,8 @@ function getLocalPort() {
 }
 
 function getAppUrl() {
-  return process.env.API_PUBLIC_HOST || `http://localhost:${getLocalPort()}`;
+  const configured = String(process.env.API_PUBLIC_HOST || '').trim().replace(/\/+$/, '');
+  return configured || `http://localhost:${getLocalPort()}`;
 }
 
 function getHealthUrl() {

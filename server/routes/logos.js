@@ -1,6 +1,20 @@
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const { Coin } = require('../models');
+const { getJwtSecret } = require('../utils/authConfig');
 const { getLogoResponse } = require('../utils/logoCache');
+
+function isAdminRefreshAuthorized(req) {
+  const authorization = String(req?.headers?.authorization || '');
+  const [scheme, token] = authorization.split(' ');
+  if (scheme !== 'Bearer' || !token) return false;
+  try {
+    const decoded = jwt.verify(token, getJwtSecret());
+    return decoded?.role === 'admin';
+  } catch {
+    return false;
+  }
+}
 
 function createLogosRouter({
   CoinModel = Coin,
@@ -23,9 +37,11 @@ function createLogosRouter({
         })
         : null;
 
+      const wantsRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
       const logo = await logoResponseProvider(symbol, {
         explicitLogoUrl: coin?.logo_url || null,
-        forceRefresh: req.query.refresh === '1' || req.query.refresh === 'true',
+        // 仅允许携带有效管理员 JWT 的请求执行强制重抓刷盘，阻止匿名 DoS
+        forceRefresh: wantsRefresh && isAdminRefreshAuthorized(req),
       });
 
       res.set('Content-Type', logo.contentType);

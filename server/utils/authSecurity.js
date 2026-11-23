@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
-const { getJwtSecret } = require('./authConfig');
+const { getJwtExpiresIn, getJwtSecret } = require('./authConfig');
 
 const MIN_PASSWORD_LENGTH = 6;
 const MAX_PASSWORD_BYTES = 72;
@@ -138,9 +138,45 @@ function serializeAuthUser(user) {
   };
 }
 
+const DEFAULT_EXPIRES_SECONDS = 90 * 24 * 60 * 60;
+
+function parseExpiresInSeconds(expiresIn) {
+  if (typeof expiresIn === 'number' && Number.isFinite(expiresIn) && expiresIn > 0) {
+    return expiresIn;
+  }
+  if (typeof expiresIn !== 'string') return DEFAULT_EXPIRES_SECONDS;
+  const trimmed = expiresIn.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const match = trimmed.match(/^(\d+(?:\.\d+)?)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|week|weeks)$/i);
+  if (!match) return DEFAULT_EXPIRES_SECONDS;
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  const multipliers = {
+    s: 1, sec: 1, secs: 1, second: 1, seconds: 1,
+    m: 60, min: 60, mins: 60, minute: 60, minutes: 60,
+    h: 3600, hr: 3600, hrs: 3600, hour: 3600, hours: 3600,
+    d: 86400, day: 86400, days: 86400,
+    w: 604800, week: 604800, weeks: 604800,
+  };
+  return Math.max(1, Math.floor(amount * (multipliers[unit] || 86400)));
+}
+
+function shouldRenewAuthToken(claims, {
+  nowSeconds = Math.floor(Date.now() / 1000),
+  expiresIn = getJwtExpiresIn(),
+} = {}) {
+  if (!claims || typeof claims.exp !== 'number') return false;
+  const remainingSeconds = claims.exp - nowSeconds;
+  if (remainingSeconds <= 0) return false;
+  const totalSeconds = typeof claims.iat === 'number' && claims.exp > claims.iat
+    ? (claims.exp - claims.iat)
+    : parseExpiresInSeconds(expiresIn);
+  return remainingSeconds < totalSeconds / 2;
+}
+
 function signAuthToken(user, {
   jwtSecret = getJwtSecret(),
-  expiresIn = '7d',
+  expiresIn = getJwtExpiresIn(),
   passwordChangeRecommended = false,
 } = {}) {
   const safeUser = serializeAuthUser(user);
@@ -161,8 +197,10 @@ module.exports = {
   createAuthVersion,
   normalizeEmail,
   normalizeUsername,
+  parseExpiresInSeconds,
   passwordMeetsPolicy,
   serializeAuthUser,
+  shouldRenewAuthToken,
   signAuthToken,
   validatePassword,
 };

@@ -94,20 +94,26 @@ function parseDateTimeUpdate({ date, time, timePrecision }) {
 
 async function getDateRecordSummary(models, date) {
   const normalizedDate = normalizeDateParam(date);
-  const [dailyMetrics, liquidityOverviews, trendingCoins] = await Promise.all([
+  const [dailyMetrics, liquidityOverviews, trendingCoins, optionTunings] = await Promise.all([
     models.DailyMetric.count({ where: { date: normalizedDate } }),
     models.LiquidityOverview.count({ where: { date: normalizedDate } }),
     models.TrendingCoin.count({ where: { date: normalizedDate } }),
+    models.OptionTuning?.count ? models.OptionTuning.count({ where: { date: normalizedDate } }) : 0,
   ]);
+
+  const counts = {
+    dailyMetrics,
+    liquidityOverviews,
+    trendingCoins,
+    total: dailyMetrics + liquidityOverviews + trendingCoins + optionTunings,
+  };
+  if (models.OptionTuning?.count) {
+    counts.optionTunings = optionTunings;
+  }
 
   return {
     date: normalizedDate,
-    counts: {
-      dailyMetrics,
-      liquidityOverviews,
-      trendingCoins,
-      total: dailyMetrics + liquidityOverviews + trendingCoins,
-    },
+    counts,
   };
 }
 
@@ -118,22 +124,31 @@ async function updateDateRecordTime(models, { date, time, timePrecision, transac
     time_precision: parsed.time_precision,
   };
 
-  const [dailyMetrics, liquidityOverviews, trendingCoins] = await Promise.all([
+  const [dailyMetrics, liquidityOverviews, trendingCoins, optionTunings] = await Promise.all([
     models.DailyMetric.update(updatePayload, { where: { date: parsed.date }, transaction }),
     models.LiquidityOverview.update(updatePayload, { where: { date: parsed.date }, transaction }),
     models.TrendingCoin.update(updatePayload, { where: { date: parsed.date }, transaction }),
+    models.OptionTuning?.update
+      ? models.OptionTuning.update(updatePayload, { where: { date: parsed.date }, transaction })
+      : [0],
   ]);
+
+  const optionTuningsCount = optionTunings[0] || 0;
+  const updated = {
+    dailyMetrics: dailyMetrics[0] || 0,
+    liquidityOverviews: liquidityOverviews[0] || 0,
+    trendingCoins: trendingCoins[0] || 0,
+    total: (dailyMetrics[0] || 0) + (liquidityOverviews[0] || 0) + (trendingCoins[0] || 0) + optionTuningsCount,
+  };
+  if (models.OptionTuning?.update) {
+    updated.optionTunings = optionTuningsCount;
+  }
 
   return {
     date: parsed.date,
     timestamp: parsed.timestamp,
     timePrecision: parsed.time_precision,
-    updated: {
-      dailyMetrics: dailyMetrics[0] || 0,
-      liquidityOverviews: liquidityOverviews[0] || 0,
-      trendingCoins: trendingCoins[0] || 0,
-      total: (dailyMetrics[0] || 0) + (liquidityOverviews[0] || 0) + (trendingCoins[0] || 0),
-    },
+    updated,
   };
 }
 
@@ -164,21 +179,29 @@ async function deleteBtcPricePointsForDate(models, date, transaction) {
 async function deleteDateRecords(models, { date, transaction }) {
   const normalizedDate = normalizeDateParam(date);
   const btcPricePoints = await deleteBtcPricePointsForDate(models, normalizedDate, transaction);
-  const [dailyMetrics, liquidityOverviews, trendingCoins] = await Promise.all([
+  const [dailyMetrics, liquidityOverviews, trendingCoins, optionTunings] = await Promise.all([
     models.DailyMetric.destroy({ where: { date: normalizedDate }, transaction }),
     models.LiquidityOverview.destroy({ where: { date: normalizedDate }, transaction }),
     models.TrendingCoin.destroy({ where: { date: normalizedDate }, transaction }),
+    models.OptionTuning?.destroy
+      ? models.OptionTuning.destroy({ where: { date: normalizedDate }, transaction })
+      : 0,
   ]);
+
+  const deleted = {
+    dailyMetrics,
+    liquidityOverviews,
+    trendingCoins,
+    btcPricePoints,
+    total: dailyMetrics + liquidityOverviews + trendingCoins + btcPricePoints + optionTunings,
+  };
+  if (models.OptionTuning?.destroy) {
+    deleted.optionTunings = optionTunings;
+  }
 
   return {
     date: normalizedDate,
-    deleted: {
-      dailyMetrics,
-      liquidityOverviews,
-      trendingCoins,
-      btcPricePoints,
-      total: dailyMetrics + liquidityOverviews + trendingCoins + btcPricePoints,
-    },
+    deleted,
   };
 }
 

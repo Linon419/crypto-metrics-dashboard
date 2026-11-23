@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const { Op } = require('sequelize');
-const { DailyMetric, Coin } = require('../models');
+const { BtcPricePoint, DailyMetric, Coin } = require('../models');
 const { requireAdmin } = require('../middleware/auth');
 
 // 获取所有指标数据
@@ -43,7 +43,7 @@ router.post('/', requireAdmin, async (req, res) => {
       entry_exit_type, 
       entry_exit_day, 
       near_threshold 
-    } = req.body;
+    } = req.body || {};
     
     // 验证必要字段
     if (!coin_id || !date) {
@@ -80,10 +80,12 @@ router.post('/', requireAdmin, async (req, res) => {
       return res.json(existingMetric);
     }
     
-    // 创建新记录
+    // 创建新记录（补齐 timestamp 与 time_precision，避免同日多版本与 NULL 混淆）
     const newMetric = await DailyMetric.create({
       coin_id,
       date,
+      timestamp: new Date(),
+      time_precision: 'day',
       otc_index,
       explosion_index,
       schelling_point,
@@ -110,7 +112,7 @@ router.put('/:id', requireAdmin, async (req, res) => {
       entry_exit_type, 
       entry_exit_day, 
       near_threshold 
-    } = req.body;
+    } = req.body || {};
     
     const metric = await DailyMetric.findByPk(id);
     if (!metric) {
@@ -144,6 +146,9 @@ router.delete('/:id', requireAdmin, async (req, res) => {
       return res.status(404).json({ error: 'Metric not found' });
     }
     
+    if (BtcPricePoint?.destroy) {
+      await BtcPricePoint.destroy({ where: { daily_metric_id: metric.id } });
+    }
     // 删除指标
     await metric.destroy();
     

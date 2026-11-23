@@ -1,20 +1,21 @@
 // src/App.jsx
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Link, Navigate, useLocation } from 'react-router-dom';
 import { ConfigProvider, Layout, Menu } from 'antd';
 import { StyleProvider } from '@ant-design/cssinjs';
-import { Provider } from 'react-redux';
+import { Provider, useDispatch, useSelector } from 'react-redux';
 import { store } from './redux/store';
 import Dashboard from './components/Dashboard';
 import Login from './components/Login';
 import Register from './components/Register';
-import ProtectedRoute from './components/ProtectedRoute';
+import ProtectedRoute, { resetVerifiedTokenMemo } from './components/ProtectedRoute';
 import AdminRoute from './components/AdminRoute';
 import LoadingPlaceholder from './components/LoadingPlaceholder';
 import NotificationCenter from './components/NotificationCenter';
 import PasswordChangePrompt from './components/PasswordChangePrompt';
 import { useAutoHideOnScroll } from './hooks/useAutoHideOnScroll';
-import { useSelector } from 'react-redux';
+import { AUTH_SESSION_EVENT } from './services/dataCache';
+import { logout, syncAuthFromStorage, tokenRenewed } from './redux/slices/authSlice';
 import './styles/mobile.css';
 import './styles/design-system.css';
 
@@ -41,7 +42,7 @@ const NavigationMenu = () => {
   const location = useLocation();
   const isDashboardRoute = location.pathname === '/' || location.pathname.startsWith('/dashboard');
   const hideGlobalNav = useAutoHideOnScroll(isAuthenticated && isDashboardRoute);
-  
+
   // 如果用户未登录，不显示导航栏
   if (!isAuthenticated) {
     return null;
@@ -56,32 +57,25 @@ const NavigationMenu = () => {
     : location.pathname.startsWith('/dashboard') || location.pathname === '/'
     ? '4'
     : '4';
-  
+
+  const menuItems = [
+    { key: '4', label: <Link to="/dashboard">数据看板</Link> },
+    { key: '5', label: <Link to="/options">期权</Link> },
+    ...(user?.role === 'admin'
+      ? [
+          { key: '2', label: <Link to="/input">数据输入</Link> },
+          { key: '6', label: <Link to="/admin/settings">Admin设置</Link> },
+        ]
+      : []),
+  ];
+
   return (
     <Header className={`global-nav${hideGlobalNav ? ' is-hidden-on-scroll' : ''}`}>
       <Link to="/dashboard" className="global-nav__brand">
         <span className="global-nav__mark">CM</span>
         <span>Crypto Metrics</span>
       </Link>
-      <Menu theme="dark" mode="horizontal" selectedKeys={[activeKey]} className="global-nav__menu">
-        <Menu.Item key="4">
-          <Link to="/dashboard">数据看板</Link>
-        </Menu.Item>
-        <Menu.Item key="5">
-          <Link to="/options">期权</Link>
-        </Menu.Item>
-        {/* 只有管理员才能看到管理菜单 */}
-        {user?.role === 'admin' && (
-          <Menu.Item key="2">
-            <Link to="/input">数据输入</Link>
-          </Menu.Item>
-        )}
-        {user?.role === 'admin' && (
-          <Menu.Item key="6">
-            <Link to="/admin/settings">Admin设置</Link>
-          </Menu.Item>
-        )}
-      </Menu>
+      <Menu theme="dark" mode="horizontal" selectedKeys={[activeKey]} items={menuItems} className="global-nav__menu" />
       <div className="global-nav__notifications">
         <NotificationCenter />
       </div>
@@ -113,76 +107,82 @@ const AppWithRedux = () => {
 
 // 主App内容组件
 const AppContent = () => {
+  const dispatch = useDispatch();
+
+  useEffect(() => {
+    const handleAuthSessionEvent = (event) => {
+      const detail = event?.detail;
+      if (detail?.type === 'unauthorized') {
+        resetVerifiedTokenMemo();
+        dispatch(logout());
+      } else if (detail?.type === 'renewed' && detail.token) {
+        dispatch(tokenRenewed(detail.token));
+      }
+    };
+
+    const handleStorageChange = (event) => {
+      if (!event.key || event.key === 'token' || event.key === 'user') {
+        if (event.key === 'token' && !event.newValue) {
+          resetVerifiedTokenMemo();
+        }
+        dispatch(syncAuthFromStorage());
+      }
+    };
+
+    window.addEventListener(AUTH_SESSION_EVENT, handleAuthSessionEvent);
+    window.addEventListener('storage', handleStorageChange);
+    return () => {
+      window.removeEventListener(AUTH_SESSION_EVENT, handleAuthSessionEvent);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [dispatch]);
+
   return (
     <Router>
       <Layout className="min-h-screen">
         <NavigationMenu />
         <PasswordChangePrompt />
-        
+
         <Content className="app-route-content">
           <Suspense fallback={<LoadingPlaceholder />}>
-          <Routes>
-            {/* Public routes - accessible without authentication */}
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
-            
-            {/* Protected routes - require authentication */}
-            <Route path="/" element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            } />
-            
-            <Route path="/input" element={
-              <ProtectedRoute>
-                <AdminRoute>
-                  <DataInputForm />
-                </AdminRoute>
-              </ProtectedRoute>
-            } />
-            
-            <Route path="/users" element={
-              <ProtectedRoute>
-                <AdminRoute>
-                  <Navigate to="/admin/settings?tab=users" replace />
-                </AdminRoute>
-              </ProtectedRoute>
-            } />
+            <Routes>
+              {/* Public routes - accessible without authentication */}
+              <Route path="/login" element={<Login />} />
+              <Route path="/register" element={<Register />} />
 
-            <Route path="/settings/kline-mappings" element={
-              <ProtectedRoute>
-                <AdminRoute>
-                  <Navigate to="/admin/settings" replace />
-                </AdminRoute>
-              </ProtectedRoute>
-            } />
+              {/* Protected routes - share one outer ProtectedRoute to avoid re-verifying on every tab switch */}
+              <Route element={<ProtectedRoute />}>
+                <Route path="/" element={<Dashboard />} />
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/options" element={<OptionsPage />} />
+                <Route path="/input" element={
+                  <AdminRoute>
+                    <DataInputForm />
+                  </AdminRoute>
+                } />
+                <Route path="/users" element={
+                  <AdminRoute>
+                    <Navigate to="/admin/settings?tab=users" replace />
+                  </AdminRoute>
+                } />
+                <Route path="/settings/kline-mappings" element={
+                  <AdminRoute>
+                    <Navigate to="/admin/settings" replace />
+                  </AdminRoute>
+                } />
+                <Route path="/admin/settings" element={
+                  <AdminRoute>
+                    <AdminSettings />
+                  </AdminRoute>
+                } />
+              </Route>
 
-            <Route path="/admin/settings" element={
-              <ProtectedRoute>
-                <AdminRoute>
-                  <AdminSettings />
-                </AdminRoute>
-              </ProtectedRoute>
-            } />
-            
-            <Route path="/dashboard" element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            } />
-
-            <Route path="/options" element={
-              <ProtectedRoute>
-                <OptionsPage />
-              </ProtectedRoute>
-            } />
-            
-            {/* Redirect unknown routes to dashboard */}
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Routes>
+              {/* Redirect unknown routes to dashboard */}
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Routes>
           </Suspense>
         </Content>
-        
+
         <Footer className="app-footer">加密货币指标看板 ©{new Date().getFullYear()}</Footer>
       </Layout>
     </Router>

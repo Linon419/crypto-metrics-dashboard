@@ -171,7 +171,8 @@ function hasDataChanged(lastSnapshot, currentSnapshot) {
         const current = currentSnapshot.coins[i];
         const last = lastSnapshot.coins.find(c => c.symbol === current.symbol);
 
-        if (!last) continue;
+        // 同日等量换币（新增了上次快照里不存在的币种）也视为有数据变化
+        if (!last) return true;
 
         // 检查关键变化
         if (Math.abs((current.otc_index || 0) - (last.otc_index || 0)) > 50 ||
@@ -186,6 +187,12 @@ function hasDataChanged(lastSnapshot, currentSnapshot) {
     }
 
     return false;
+}
+
+function clearUserSnapshot(chatId) {
+    lastDataSnapshot.delete(chatId);
+    lastDataSnapshot.delete(String(chatId));
+    lastDataSnapshot.delete(Number(chatId));
 }
 
 function shouldProcessDataUpdate(lastSnapshot, currentSnapshot) {
@@ -620,17 +627,28 @@ async function flushWebNotificationOutbox({ chatId = null } = {}) {
         return;
     }
 
+    const blockedChatIds = new Set();
     for (const row of rows) {
+        if (blockedChatIds.has(row.chat_id)) {
+            continue;
+        }
         try {
             const payload = JSON.parse(row.payload);
             await UserAuth.makeUserAuthenticatedRequest(row.chat_id, 'post', '/notifications', payload);
             await dbRun(`DELETE FROM web_notification_outbox WHERE id = ?`, [row.id]);
         } catch (error) {
             const expired = Date.now() - parseOutboxTimestamp(row.created_at) > WEB_OUTBOX_MAX_AGE_MS;
-            if (expired || isPermanentWebSyncError(error) || error instanceof SyntaxError) {
+            const unauthenticated = error?.authFailure === true
+                || error?.message === 'No credentials stored'
+                || error?.response?.data?.code === 'DEMO_ACCOUNT_READ_ONLY';
+            if (expired || unauthenticated || isPermanentWebSyncError(error) || error instanceof SyntaxError) {
                 console.error(`Dropping web notification ${row.external_id} for ${row.chat_id}:`, error.message);
                 await dbRun(`DELETE FROM web_notification_outbox WHERE id = ?`, [row.id]).catch(() => {});
             } else {
+                // 同一轮中某个用户鉴权/网络受阻时跳过其后续积压条目，防止单用户拖慢整轮调度
+                if (error?.response?.status === 403 || error?.code === 'ECONNABORTED') {
+                    blockedChatIds.add(row.chat_id);
+                }
                 console.warn(`Web notification ${row.external_id} for ${row.chat_id} will retry:`, error.message);
                 await dbRun(
                     `UPDATE web_notification_outbox SET attempts = attempts + 1, last_error = ? WHERE id = ?`,
@@ -1801,6 +1819,7 @@ module.exports = {
     initializeDependencies,
     initializeScheduler,
     runImmediateCheck,
+    clearUserSnapshot,
     checkAllCoinsQualityEntry,
     checkFavoriteCoinsAlerts,
     checkDataUpdates,
@@ -1813,8 +1832,11 @@ module.exports = {
         buildDataUpdateWebPayload,
         buildWebNotificationPayload,
         checkUserFavoriteAlerts,
+        clearUserSnapshot,
+        createDataSnapshot,
         deliverNotification,
         flushWebNotificationOutbox,
+        hasDataChanged,
         splitTelegramMessage,
         formatComprehensiveNotification,
         formatMomentumNotification,

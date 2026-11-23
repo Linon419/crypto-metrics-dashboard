@@ -1,10 +1,12 @@
 const jwt = require('jsonwebtoken');
 const { User } = require('../models');
-const { getJwtSecret } = require('../utils/authConfig');
+const { RENEWED_TOKEN_HEADER, getJwtSecret } = require('../utils/authConfig');
 const {
   authVersionsMatch,
   createAuthVersion,
   serializeAuthUser,
+  shouldRenewAuthToken,
+  signAuthToken,
 } = require('../utils/authSecurity');
 const { isPasswordChangeEnforced } = require('../utils/productionSecrets');
 const {
@@ -123,6 +125,17 @@ function createAuthMiddleware({
         demoReadOnly: demoAccount && isDemoReadOnly(),
       };
       req.auth = { claims: decoded, token };
+
+      // 滑动续期：剩余有效期不足一半时签发新 Token，避免高频使用的用户突然掉线
+      if (typeof res?.set === 'function' && shouldRenewAuthToken(decoded)) {
+        const renewedToken = signAuthToken(user, {
+          jwtSecret,
+          passwordChangeRecommended,
+        });
+        res.set(RENEWED_TOKEN_HEADER, renewedToken);
+        req.auth.renewedToken = renewedToken;
+      }
+
       return next();
     } catch (error) {
       console.error('Auth user lookup error:', error);

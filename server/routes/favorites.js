@@ -33,7 +33,7 @@ router.get('/', authMiddleware, async (req, res) => {
 router.post('/', authMiddleware, async (req, res) => {
   try {
     const userId = req.user?.id;
-    const { symbol } = req.body;
+    const { symbol } = req.body || {};
 
     if (!userId) {
       return res.status(401).json({ error: 'User must be logged in' });

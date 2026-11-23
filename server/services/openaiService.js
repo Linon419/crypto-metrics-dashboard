@@ -575,8 +575,33 @@ function formatParsedDateByPrecision(parsedDate) {
   return parsedDate.date;
 }
 
-function validateAndFixDate(date, rawText, currentYear) {
+function extractExplicitYearFromLine(firstLine) {
+  if (!firstLine) return null;
+  const isoOrSlash = firstLine.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:\b|\s|$)/);
+  if (isoOrSlash) return Number(isoOrSlash[1]);
+  const shortDot = firstLine.match(/^(\d{2})\.(\d{1,2})\.(\d{1,2})(?:\b|\s|$)/);
+  if (shortDot) return 2000 + Number(shortDot[1]);
+  const chineseYear = firstLine.match(/(\d{4})年/);
+  if (chineseYear) return Number(chineseYear[1]);
+  return null;
+}
+
+function isValidCalendarDate(year, month, day) {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return false;
+  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return false;
+  const check = new Date(Date.UTC(year, month - 1, day));
+  return (
+    check.getUTCFullYear() === year
+    && check.getUTCMonth() === month - 1
+    && check.getUTCDate() === day
+  );
+}
+
+function validateAndFixDate(date, rawText, currentYear = new Date().getFullYear()) {
+  const firstLine = (rawText || '').split('\n')[0]?.trim() || '';
+  const explicitYearInFirstLine = extractExplicitYearFromLine(firstLine);
   const rawFirstLineTime = getRawFirstLineTime(rawText);
+
   if (rawFirstLineTime && rawFirstLineTime.precision !== 'day') {
     return formatParsedDateByPrecision(rawFirstLineTime);
   }
@@ -586,56 +611,49 @@ function validateAndFixDate(date, rawText, currentYear) {
     return formatParsedDateByPrecision(parsedReturnedDate);
   }
 
-  // 如果已经是正确的YYYY-MM-DD格式，验证月份和日期的值是否合理
-  if (date.match(/^\d{4}-\d{2}-\d{2}$/)) {
-    const [yearStr, monthStr, dayStr] = date.split('-');
+  if (rawFirstLineTime) {
+    // 原文首行已经能无歧义解析出有效日期（含 2024.5.9 / 2024-05-09 / 5.9）：
+    // 若原文显式带年份则直接采用该年份，否则以传入的 currentYear 拼装，杜绝正则把 2024.5.9 误切为 24.5
+    const [parsedYearStr, parsedMonthStr, parsedDayStr] = rawFirstLineTime.date.split('-');
+    const resolvedYear = explicitYearInFirstLine || currentYear || Number(parsedYearStr);
+    const month = Number(parsedMonthStr);
+    const day = Number(parsedDayStr);
+    if (isValidCalendarDate(resolvedYear, month, day)) {
+      return `${resolvedYear}-${parsedMonthStr}-${parsedDayStr}`;
+    }
+    return rawFirstLineTime.date;
+  }
+
+  // 处理预处理后的首行，如 "5.9 (月.日，即 2026年5月9日)"：仅匹配非年.月.日的独立月.日前缀
+  const monthDayPrefixMatch = !/^\d{2,4}\.\d{1,2}\.\d{1,2}/.test(firstLine)
+    ? firstLine.match(/^(\d{1,2})\.(\d{1,2})(?!\.\d)(?:\s|\(|$)/)
+    : null;
+  if (monthDayPrefixMatch) {
+    const origMonth = parseInt(monthDayPrefixMatch[1], 10);
+    const origDay = parseInt(monthDayPrefixMatch[2], 10);
+    const resolvedYear = explicitYearInFirstLine || currentYear;
+    if (isValidCalendarDate(resolvedYear, origMonth, origDay)) {
+      return `${resolvedYear}-${String(origMonth).padStart(2, '0')}-${String(origDay).padStart(2, '0')}`;
+    }
+  }
+
+  // 如果 AI 返回了 YYYY-MM-DD 格式，校验日历合法性并尊重显式历史年份
+  if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+    const [yearStr, monthStr, dayStr] = date.trim().split('-');
     const year = parseInt(yearStr, 10);
     const month = parseInt(monthStr, 10);
     const day = parseInt(dayStr, 10);
-    
-    // 提取原始输入中的日期信息，用于比较验证
-    const originalDateMatch = rawText.split('\n')[0].match(/(\d{1,2})\.(\d{1,2})/);
-    
-    // 如果原始输入包含日期，且解析后的月/日与原始不符，则可能需要修复
-    if (originalDateMatch) {
-      const originalMonth = parseInt(originalDateMatch[1], 10);
-      const originalDay = parseInt(originalDateMatch[2], 10);
-      
-      // 检查是否存在月/日颠倒的情况
-      if (month !== originalMonth || day !== originalDay) {
-        console.log(`日期解析可能有误: AI返回 ${month}-${day}, 原始输入为 ${originalMonth}.${originalDay}`);
-        
-        // 使用原始输入中解析的值构造正确日期
-        const fixedMonth = originalMonth.toString().padStart(2, '0');
-        const fixedDay = originalDay.toString().padStart(2, '0');
-        
-        return `${currentYear}-${fixedMonth}-${fixedDay}`;
-      }
-    }
-    
-    // 确保年份使用当前年份
-    if (year !== currentYear) {
-      return `${currentYear}-${monthStr}-${dayStr}`;
-    }
-    
-    return date;
-  }
-  
-  // 如果不是YYYY-MM-DD格式，尝试从原始文本解析
-  const dateMatch = rawText.split('\n')[0].match(/(\d{1,2})\.(\d{1,2})/);
-  if (dateMatch) {
-    const month = parseInt(dateMatch[1], 10);
-    const day = parseInt(dateMatch[2], 10);
-    
-    // 验证月份和日期在有效范围内
-    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
-      return `${currentYear}-${month.toString().padStart(2, '0')}-${day.toString().padStart(2, '0')}`;
+    if (isValidCalendarDate(year, month, day)) {
+      return date.trim();
     }
   }
-  
-  // 如果无法从原始文本解析，使用当前日期
-  const today = new Date();
-  return today.toISOString().split('T')[0];
+
+  if (parsedReturnedDate.isValid) {
+    return parsedReturnedDate.date;
+  }
+
+  // 兜底：使用本地日历日期而非 UTC 日期，避免东八区/悉尼凌晨差一天
+  return formatToISO(new Date(), 'day');
 }
 
 module.exports = {

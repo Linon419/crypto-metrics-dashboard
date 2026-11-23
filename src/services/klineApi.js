@@ -36,48 +36,101 @@ export function subscribeCoinKlineStream(symbol, {
   onStatus,
   onError,
   WebSocketCtor,
+  reconnect = true,
+  initialReconnectDelayMs = 1500,
+  maxReconnectDelayMs = 30000,
 } = {}) {
   const SocketCtor = WebSocketCtor || (typeof window !== 'undefined' ? window.WebSocket : null);
   if (!SocketCtor || !symbol) {
     return () => {};
   }
 
-  const token = readAccessToken();
-  const socket = new SocketCtor(
-    buildKlineWebSocketUrl(symbol, interval),
-    token ? ['bearer', token] : undefined,
-  );
+  let disposed = false;
+  let socket = null;
+  let reconnectTimer = null;
+  let reconnectAttempts = 0;
 
-  socket.onopen = () => {
-    onStatus?.({ type: 'status', status: 'open' });
-  };
-  socket.onmessage = (event) => {
-    try {
-      const payload = JSON.parse(event.data);
-      if (payload.type === 'kline') {
-        onMessage?.(payload);
-        return;
-      }
-      if (payload.type === 'status') {
-        onStatus?.(payload);
-        return;
-      }
-      if (payload.type === 'error') {
-        onError?.(new Error(payload.message || 'Kline WebSocket error'));
-      }
-    } catch (error) {
-      onError?.(error);
+  const clearReconnectTimer = () => {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
     }
   };
-  socket.onerror = (event) => {
-    onError?.(event);
+
+  const cleanupSocket = (target) => {
+    if (!target) return;
+    target.onopen = null;
+    target.onmessage = null;
+    target.onerror = null;
+    target.onclose = null;
+    target.close?.();
   };
 
+  const connect = () => {
+    if (disposed) return;
+    const token = readAccessToken();
+    const currentSocket = new SocketCtor(
+      buildKlineWebSocketUrl(symbol, interval),
+      token ? ['bearer', token] : undefined,
+    );
+    socket = currentSocket;
+
+    currentSocket.onopen = () => {
+      if (disposed) return;
+      reconnectAttempts = 0;
+      onStatus?.({ type: 'status', status: 'open' });
+    };
+    currentSocket.onmessage = (event) => {
+      if (disposed) return;
+      try {
+        const payload = JSON.parse(event.data);
+        if (payload.type === 'kline') {
+          onMessage?.(payload);
+          return;
+        }
+        if (payload.type === 'status') {
+          onStatus?.(payload);
+          return;
+        }
+        if (payload.type === 'error') {
+          onError?.(new Error(payload.message || 'Kline WebSocket error'));
+        }
+      } catch (error) {
+        onError?.(error);
+      }
+    };
+    currentSocket.onerror = (event) => {
+      if (disposed) return;
+      onError?.(event);
+    };
+    currentSocket.onclose = (event) => {
+      if (disposed) return;
+      // 1008 为鉴权拒绝或禁用周期，不盲目重连
+      if (!reconnect || event?.code === 1008) {
+        onStatus?.({ type: 'status', status: 'closed', code: event?.code });
+        return;
+      }
+      onStatus?.({ type: 'status', status: 'reconnecting', attempt: reconnectAttempts + 1 });
+      const delay = Math.min(
+        initialReconnectDelayMs * (2 ** reconnectAttempts),
+        maxReconnectDelayMs,
+      );
+      reconnectAttempts += 1;
+      clearReconnectTimer();
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, delay);
+    };
+  };
+
+  connect();
+
   return () => {
-    socket.onopen = null;
-    socket.onmessage = null;
-    socket.onerror = null;
-    socket.close?.();
+    disposed = true;
+    clearReconnectTimer();
+    cleanupSocket(socket);
+    socket = null;
   };
 }
 

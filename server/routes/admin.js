@@ -13,6 +13,8 @@ const {
   DailyMetric,
   DatabasePatchLog,
   LiquidityOverview,
+  Notification,
+  OptionTuning,
   TrendingCoin,
   User,
   UserAuditLog,
@@ -91,6 +93,8 @@ const patchModels = {
 const userManagementModels = {
   UserModel: User,
   UserAuditLogModel: UserAuditLog,
+  UserFavoriteModel: UserFavorite,
+  NotificationModel: Notification,
   SequelizeInstance: sequelize,
 };
 
@@ -312,6 +316,31 @@ async function buildCoinMetricStatusById(DailyMetricModel, globalLatestMetricDat
   const statusByCoinId = new Map();
   if (!DailyMetricModel?.findAll) return statusByCoinId;
 
+  // 若绑定了真实的 Sequelize 实例，使用 GROUP BY coin_id 聚合查询替代拉取全表历史指标
+  if (DailyMetricModel.sequelize?.fn && DailyMetricModel.sequelize?.col) {
+    const seq = DailyMetricModel.sequelize;
+    const rows = await DailyMetricModel.findAll({
+      attributes: [
+        'coin_id',
+        [seq.fn('MAX', seq.col('date')), 'latest_date'],
+      ],
+      group: ['coin_id'],
+      raw: true,
+    });
+    rows.forEach(row => {
+      const plain = toPlainRow(row);
+      const coinId = Number(plain?.coin_id);
+      const latestDate = plain?.latest_date ?? plain?.date ?? null;
+      if (!Number.isFinite(coinId)) return;
+      statusByCoinId.set(coinId, {
+        latestMetricDate: latestDate,
+        globalLatestMetricDate,
+        isLatestMetricMissing: Boolean(globalLatestMetricDate && latestDate !== globalLatestMetricDate),
+      });
+    });
+    return statusByCoinId;
+  }
+
   const rows = await DailyMetricModel.findAll({
     attributes: ['coin_id', 'date'],
     order: [['coin_id', 'ASC'], ['date', 'DESC'], ['timestamp', 'DESC'], ['id', 'DESC']],
@@ -384,6 +413,31 @@ async function updateSymbolRows(Model, values, where, transaction) {
   await Model.update(values, { where, transaction });
 }
 
+async function mergeUserFavoriteSymbols(UserFavoriteModel, { oldSymbol, newSymbol, transaction }) {
+  if (!UserFavoriteModel) return;
+  if (UserFavoriteModel.findAll && UserFavoriteModel.destroy) {
+    const existingNewRows = await UserFavoriteModel.findAll({
+      where: { symbol: newSymbol },
+      attributes: ['user_id'],
+      transaction,
+      raw: true,
+    });
+    const duplicateUserIds = existingNewRows
+      .map(row => row?.user_id)
+      .filter(id => id !== undefined && id !== null);
+    if (duplicateUserIds.length > 0) {
+      await UserFavoriteModel.destroy({
+        where: {
+          symbol: oldSymbol,
+          user_id: duplicateUserIds,
+        },
+        transaction,
+      });
+    }
+  }
+  await updateSymbolRows(UserFavoriteModel, { symbol: newSymbol }, { symbol: oldSymbol }, transaction);
+}
+
 async function syncCoinSymbolReferences(models, {
   coinId,
   oldSymbol,
@@ -394,22 +448,30 @@ async function syncCoinSymbolReferences(models, {
     CoinKlineModel = CoinKline,
     CoinKlineMappingModel = CoinKlineMapping,
     UserFavoriteModel = UserFavorite,
+    TrendingCoinModel = TrendingCoin,
+    NotificationModel = Notification,
   } = models;
 
   await Promise.all([
     updateSymbolRows(CoinKlineModel, { coin_symbol: newSymbol }, { coin_id: coinId }, transaction),
     updateSymbolRows(CoinKlineMappingModel, { coin_symbol: newSymbol }, { coin_id: coinId }, transaction),
-    updateSymbolRows(UserFavoriteModel, { symbol: newSymbol }, { symbol: oldSymbol }, transaction),
+    updateSymbolRows(TrendingCoinModel, { symbol: newSymbol }, { symbol: oldSymbol }, transaction),
+    updateSymbolRows(NotificationModel, { coin_symbol: newSymbol }, { coin_symbol: oldSymbol }, transaction),
+    mergeUserFavoriteSymbols(UserFavoriteModel, { oldSymbol, newSymbol, transaction }),
   ]);
 }
 
-async function updateAdminCoin({
-  CoinModel = Coin,
-  CoinKlineModel = CoinKline,
-  CoinKlineMappingModel = CoinKlineMapping,
-  UserFavoriteModel = UserFavorite,
-  SequelizeInstance = sequelize,
-} = {}, coinId, payload = {}) {
+async function updateAdminCoin(models = {}, coinId, payload = {}) {
+  const isDefaultModels = models.CoinModel === undefined || models.CoinModel === Coin;
+  const {
+    CoinModel = Coin,
+    CoinKlineModel = CoinKline,
+    CoinKlineMappingModel = CoinKlineMapping,
+    UserFavoriteModel = UserFavorite,
+    TrendingCoinModel = isDefaultModels ? TrendingCoin : null,
+    NotificationModel = isDefaultModels ? Notification : null,
+    SequelizeInstance = isDefaultModels ? sequelize : null,
+  } = models;
   const coin = await CoinModel.findByPk(coinId);
   if (!coin) {
     throw createStatusError('币种不存在', 404);
@@ -430,6 +492,8 @@ async function updateAdminCoin({
         CoinKlineModel,
         CoinKlineMappingModel,
         UserFavoriteModel,
+        TrendingCoinModel,
+        NotificationModel,
       }, {
         coinId: Number(coin.id),
         oldSymbol,
@@ -815,6 +879,7 @@ const dateRecordModels = {
   BtcPricePoint,
   DailyMetric,
   LiquidityOverview,
+  OptionTuning,
   TrendingCoin,
 };
 
@@ -1476,10 +1541,10 @@ router.post('/openai-model-settings/reset', async (req, res) => {
 
 router.put('/openai-prompt-settings', async (req, res) => {
   try {
-    await AppSetting?.sync?.();
+    const body = req.body || {};
     await updateOpenAIPromptSettings({ AppSettingModel: AppSetting }, {
-      systemPrompt: req.body.systemPrompt,
-      userPromptTemplate: req.body.userPromptTemplate,
+      systemPrompt: body.systemPrompt,
+      userPromptTemplate: body.userPromptTemplate,
     });
     const settings = await buildOpenAIPromptSettingsResponse();
     res.json({
@@ -1489,16 +1554,16 @@ router.put('/openai-prompt-settings', async (req, res) => {
     });
   } catch (error) {
     console.error('保存AI解析Prompt设置失败:', error);
-    res.status(error.statusCode || 400).json({
+    const statusCode = error.statusCode || 400;
+    res.status(statusCode).json({
       success: false,
-      error: error.message || '保存AI解析Prompt设置失败',
+      error: statusCode >= 500 ? '保存AI解析Prompt设置失败' : (error.message || '保存AI解析Prompt设置失败'),
     });
   }
 });
 
 router.post('/openai-prompt-settings/reset', async (req, res) => {
   try {
-    await AppSetting?.sync?.();
     await resetOpenAIPromptSettings({ AppSettingModel: AppSetting });
     const settings = await buildOpenAIPromptSettingsResponse();
     res.json({

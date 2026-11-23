@@ -286,6 +286,13 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
         return;
       }
 
+      // 新版图由 OtcCycleChart 独立拉取并缓存 K 线与指标，父层不重复发请求也不把子组件卸载
+      if (chartVersion === 'new') {
+        setLoading(false);
+        setError(null);
+        return;
+      }
+
       setLoading(true);
       setError(null);
 
@@ -331,8 +338,14 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
             const timeKey = getMetricTimeKey(metric);
             const sortTime = getMetricSortTime(metric);
 
-            // 如果是最后一条数据，使用传入的coin对象的当前值
+            // 如果是最后一条数据，使用传入的coin对象的当前值（统一映射为中文枚举，防止背景色带和 Tooltip 错乱）
             if (index === data.length - 1) {
+              const rawActionType = coin.entryExitType || metric.entry_exit_type || 'neutral';
+              const normalizedActionType = rawActionType === 'entry' || rawActionType === '进场'
+                ? '进场'
+                : rawActionType === 'exit' || rawActionType === '退场'
+                ? '退场'
+                : '中性';
               return {
                 date: metric.date,
                 displayTime,
@@ -343,7 +356,7 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
                 blastIndex: coin.explosionIndex !== undefined ? coin.explosionIndex : metric.explosion_index || 0,
                 otcIndex: coin.otcIndex !== undefined ? coin.otcIndex : metric.otc_index || 0,
                 schellingPoint: coin.schellingPoint !== undefined ? coin.schellingPoint : metric.schelling_point ?? null,
-                actionType: coin.entryExitType || metric.entry_exit_type || 'neutral',
+                actionType: normalizedActionType,
                 actionDay: coin.entryExitDay !== undefined ? coin.entryExitDay : metric.entry_exit_day || 0,
                 nearThreshold: coin.nearThreshold !== undefined ? coin.nearThreshold : metric.near_threshold || false,
                 periodQuality: coin.period_quality || metric.period_quality || null,
@@ -395,9 +408,10 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
     };
   // 有意省略 coin/customDateRange 对象引用：以标量字段为准，避免对象身份变化导致的重复加载
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coin?.symbol, timeRange, effectiveStartDateStr, effectiveEndDateStr]); // 在coin.symbol、timeRange或日期范围变化时重新加载
+  }, [chartVersion, coin?.symbol, timeRange, effectiveStartDateStr, effectiveEndDateStr]); // 在chartVersion、coin.symbol、timeRange或日期范围变化时重新加载
 
   useEffect(() => {
+    if (chartVersion === 'new') return undefined;
     let cancelled = false;
 
     const loadLiquidityHistory = async () => {
@@ -421,7 +435,7 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
     return () => {
       cancelled = true;
     };
-  }, [effectiveStartDateStr, effectiveEndDateStr]);
+  }, [chartVersion, effectiveStartDateStr, effectiveEndDateStr]);
 
 
   // 获取Y轴域
@@ -585,12 +599,12 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
   
   return (
     <Card className="dashboard-panel chart-panel w-full mt-4 mb-4 overflow-hidden">
-      {loading ? (
+      {chartVersion !== 'new' && loading ? (
         <div className="flex flex-col items-center justify-center py-10">
           <Spin size="large" />
           <div className="mt-4">加载数据中...</div>
         </div>
-      ) : error ? (
+      ) : chartVersion !== 'new' && error ? (
         <Alert
           message="加载图表数据失败"
           description={error}
@@ -602,7 +616,7 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
             </Button>
           }
         />
-      ) : displayData.length === 0 ? (
+      ) : chartVersion !== 'new' && displayData.length === 0 ? (
         <Empty
           description="没有可用的历史数据"
           image={Empty.PRESENTED_IMAGE_SIMPLE}

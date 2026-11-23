@@ -138,6 +138,26 @@ async function run() {
   assert.strictEqual(deleteModels.TrendingCoin.calls.destroy[0].transaction, transaction);
   assert.deepStrictEqual(deleteModels.TrendingCoin.calls.destroy[0].where, { date: '2026-05-18' });
 
+  const optionTuningModels = {
+    ...createFakeModels(),
+    OptionTuning: createFakeModel(1),
+  };
+  const summaryWithTuning = await getDateRecordSummary(optionTuningModels, '2026-05-18');
+  assert.strictEqual(summaryWithTuning.counts.optionTunings, 1);
+  assert.strictEqual(summaryWithTuning.counts.total, 7);
+  const updatedWithTuning = await updateDateRecordTime(optionTuningModels, {
+    date: '2026-05-18',
+    time: '12:30',
+    timePrecision: 'minute',
+    transaction,
+  });
+  assert.strictEqual(updatedWithTuning.updated.optionTunings, 1);
+  const deletedWithTuning = await deleteDateRecords(optionTuningModels, {
+    date: '2026-05-18',
+    transaction,
+  });
+  assert.strictEqual(deletedWithTuning.deleted.optionTunings, 1);
+
   console.log('adminDateRecords.test.js passed');
 }
 

@@ -76,9 +76,20 @@ function OptionsPayoffChart({ payoff }) {
       observer?.disconnect();
       window.removeEventListener('resize', scheduleResize);
       clearResizeTimers();
-      Plotly.purge(node);
     };
   }, [clearResizeTimers, payoff?.points?.length, plotlyConfig, scheduleResize]);
+
+  // 仅在图表容器真正卸载或变为空态时才执行 Plotly.purge，避免数据微调时反复销毁重建整个图表实例
+  const hasPoints = Boolean(payoff?.points?.length);
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node || !hasPoints) return undefined;
+    return () => {
+      clearResizeTimers();
+      isPlotReadyRef.current = false;
+      Plotly.purge(node);
+    };
+  }, [clearResizeTimers, hasPoints]);
 
   if (!payoff?.points?.length) {
     return <Empty description="暂无盈亏图" />;

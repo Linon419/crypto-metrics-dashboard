@@ -97,7 +97,13 @@ function createAuthRouter({
     }
   });
 
-  router.get('/verify', verifyToken, (req, res) => res.json({ user: req.user }));
+  router.get('/verify', verifyToken, (req, res) => {
+    const payload = { user: req.user };
+    if (req.auth?.renewedToken) {
+      payload.token = req.auth.renewedToken;
+    }
+    return res.json(payload);
+  });
 
   router.put('/change-password', verifyToken, async (req, res) => {
     // 演示账号的凭据是公开的，任何访客都能登录；若允许自助改密，

@@ -23,13 +23,18 @@ function OptionsStrategyDrawer({ strategy, open, onClose }) {
   const [legQuantityOverrides, setLegQuantityOverrides] = useState({});
   const [setup, setSetup] = useState(null);
   const setupRequestSeqRef = useRef(0);
+  const loadedStrategyIdRef = useRef(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadedStrategyIdRef.current = null;
+      return;
+    }
     setError('');
     setPayoff(null);
     setPriceBasis('mark');
     setQuantityMultiplier(1);
+    setRefreshNonce(0);
     setSelectedExpiration(null);
     setSelectedExpirationStrategyId(null);
     setLegQuantityOverrides({});
@@ -38,19 +43,24 @@ function OptionsStrategyDrawer({ strategy, open, onClose }) {
 
   useEffect(() => {
     if (!open || !strategy?.id) return undefined;
+    // 刚切换到新策略但 priceBasis / refreshNonce 状态重置尚未提交时，统一按默认参数请求，避免多发一次旧参数请求
+    const isStrategySwitchFrame = loadedStrategyIdRef.current !== strategy.id;
+    loadedStrategyIdRef.current = strategy.id;
 
     let cancelled = false;
     const requestSeq = setupRequestSeqRef.current + 1;
     setupRequestSeqRef.current = requestSeq;
-    const effectiveExpiration = selectedExpirationStrategyId === strategy.id
+    const effectiveExpiration = !isStrategySwitchFrame && selectedExpirationStrategyId === strategy.id
       ? selectedExpiration
       : null;
+    const effectivePriceBasis = isStrategySwitchFrame ? 'mark' : priceBasis;
+    const shouldForceRefresh = !isStrategySwitchFrame && refreshNonce > 0;
     setLoadingSetup(true);
     setError('');
     fetchBtcOptionStrategySetup(strategy.id, {
       expirationDate: effectiveExpiration,
-      priceBasis,
-      refresh: refreshNonce > 0,
+      priceBasis: effectivePriceBasis,
+      refresh: shouldForceRefresh,
     })
       .then(response => {
         if (cancelled || requestSeq !== setupRequestSeqRef.current) return;
@@ -99,30 +109,41 @@ function OptionsStrategyDrawer({ strategy, open, onClose }) {
     }));
   }, []);
 
+  const hasFetchedInitialPayoffRef = useRef(false);
+  useEffect(() => {
+    hasFetchedInitialPayoffRef.current = false;
+  }, [setup]);
+
   useEffect(() => {
     if (!open || !setup?.underlyingPrice || adjustedLegs.length === 0) return undefined;
 
     let cancelled = false;
-    setPayoffLoading(true);
-    calculateBtcOptionPayoff({
-      legs: adjustedLegs,
-      underlyingPrice: setup.underlyingPrice,
-      pointCount: 81,
-    })
-      .then(response => {
-        if (cancelled) return;
-        setPayoff(response.data);
+    const isInitialForSetup = !hasFetchedInitialPayoffRef.current;
+    const delayMs = isInitialForSetup ? 0 : 180;
+    const timer = window.setTimeout(() => {
+      hasFetchedInitialPayoffRef.current = true;
+      setPayoffLoading(true);
+      calculateBtcOptionPayoff({
+        legs: adjustedLegs,
+        underlyingPrice: setup.underlyingPrice,
+        pointCount: 81,
       })
-      .catch(requestError => {
-        if (cancelled) return;
-        setError(requestError.message || '盈亏图计算失败');
-      })
-      .finally(() => {
-        if (!cancelled) setPayoffLoading(false);
-      });
+        .then(response => {
+          if (cancelled) return;
+          setPayoff(response.data);
+        })
+        .catch(requestError => {
+          if (cancelled) return;
+          setError(requestError.message || '盈亏图计算失败');
+        })
+        .finally(() => {
+          if (!cancelled) setPayoffLoading(false);
+        });
+    }, delayMs);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [adjustedLegs, open, setup?.underlyingPrice]);
 

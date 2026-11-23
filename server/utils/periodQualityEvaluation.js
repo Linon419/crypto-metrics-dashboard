@@ -493,19 +493,31 @@ async function calculatePeriodQualityForDate(coinId, targetDate, rawHistoricalMe
  */
 async function calculatePeriodQuality(coinId) {
   try {
-    // 获取该币种最近一年的历史指标，按日期降序
-    const lookbackDate = new Date();
-    lookbackDate.setDate(lookbackDate.getDate() - QUALITY_LOOKBACK_DAYS);
-    const lookbackDateStr = lookbackDate.toISOString().split('T')[0];
+    // 以该币种自身最新一条记录的日期作为回看锚点（而非当前系统时钟），保证 starter demo 库与归档库计算一致
+    const latestEntry = await DailyMetric.findOne({
+      where: { coin_id: coinId },
+      attributes: ['date'],
+      order: [['date', 'DESC']],
+      raw: true,
+    });
+    if (!latestEntry?.date) {
+      return '数据不足';
+    }
+    const anchorDate = new Date(`${latestEntry.date}T00:00:00.000Z`);
+    const where = { coin_id: coinId };
+    if (Number.isFinite(anchorDate.getTime())) {
+      anchorDate.setUTCDate(anchorDate.getUTCDate() - (QUALITY_LOOKBACK_DAYS + 30));
+      where.date = {
+        [Op.gte]: anchorDate.toISOString().slice(0, 10),
+        [Op.lte]: latestEntry.date,
+      };
+    }
 
     const historicalMetrics = dedupeMetricsByDate(await DailyMetric.findAll({
-      where: {
-        coin_id: coinId,
-        date: { [Op.gte]: lookbackDateStr }
-      },
-      order: [['date', 'DESC']],
+      where,
+      order: [['date', 'DESC'], ['timestamp', 'DESC'], ['id', 'DESC']],
       raw: true
-    }));
+    })).slice(0, QUALITY_LOOKBACK_DAYS);
 
     if (historicalMetrics.length < 2) {
       console.log(`[QualityCheck] CoinID ${coinId}: Insufficient historical data (${historicalMetrics.length} records). Returning '数据不足'.`);
@@ -586,9 +598,54 @@ async function calculatePeriodQuality(coinId) {
   }
 }
 
+async function getQualityHistoryMapForCoins(coinIds, {
+  upToDate = null,
+  fromDate = null,
+  limitDays = QUALITY_LOOKBACK_DAYS,
+  DailyMetricModel = DailyMetric,
+} = {}) {
+  const validCoinIds = Array.isArray(coinIds)
+    ? [...new Set(coinIds.map(Number).filter(Number.isFinite))]
+    : [];
+  const grouped = new Map();
+  if (validCoinIds.length === 0 || !DailyMetricModel?.findAll) {
+    return grouped;
+  }
+
+  const dateFilter = {};
+  if (fromDate) dateFilter[Op.gte] = fromDate;
+  if (upToDate) dateFilter[Op.lte] = upToDate;
+
+  const where = { coin_id: { [Op.in]: validCoinIds } };
+  if (Object.getOwnPropertySymbols(dateFilter).length > 0) {
+    where.date = dateFilter;
+  }
+
+  const rows = await DailyMetricModel.findAll({
+    where,
+    order: [['coin_id', 'ASC'], ['date', 'DESC'], ['timestamp', 'DESC'], ['id', 'DESC']],
+    raw: true,
+  });
+
+  const rawByCoin = new Map();
+  for (const row of rows) {
+    const cid = Number(row.coin_id);
+    if (!rawByCoin.has(cid)) rawByCoin.set(cid, []);
+    rawByCoin.get(cid).push(row);
+  }
+
+  for (const [cid, coinRows] of rawByCoin.entries()) {
+    const deduped = dedupeMetricsByDate(coinRows);
+    grouped.set(cid, limitDays > 0 ? deduped.slice(0, limitDays) : deduped);
+  }
+
+  return grouped;
+}
+
 module.exports = {
   calculatePeriodQuality,
   calculatePeriodQualityForDate,
+  getQualityHistoryMapForCoins,
   __internals: {
     dedupeMetricsByDate,
     detectWeakEntryWithinFirstWeek,

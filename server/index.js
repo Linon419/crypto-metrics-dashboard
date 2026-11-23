@@ -5,7 +5,10 @@ const cors = require('cors');
 const bodyParser = require('body-parser');
 const morgan = require('morgan');
 const path = require('path');
-require('dotenv').config();
+const dotenv = require('dotenv');
+// 无论从仓库根目录还是 server/ 子目录启动，优先加载根目录 .env，再用当前目录 .env 补齐
+dotenv.config({ path: path.resolve(__dirname, '..', '.env') });
+dotenv.config();
 const checkFirstRun = require('./middleware/checkFirstRun');
 const { attachKlineWebSocketServer } = require('./services/klineWebSocketServer');
 const { buildRuntimeConfigScript } = require('./utils/runtimeConfig');
@@ -13,11 +16,22 @@ const { resolveBrandfetchClientId } = require('./utils/logoSettings');
 const { assertProductionSecrets, isLocalMode } = require('./utils/productionSecrets');
 const { enforceDemoReadOnly } = require('./utils/demoAccounts');
 const { reconcileIndexes, reconcileUsernames } = require('./utils/schemaMaintenance');
+const { RENEWED_TOKEN_HEADER } = require('./utils/authConfig');
 const { closeApplicationResources } = require('./utils/serverShutdown');
 
 const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 3001;
+
+if (process.env.TRUST_PROXY !== undefined && process.env.TRUST_PROXY !== '') {
+  const rawTrustProxy = process.env.TRUST_PROXY;
+  const parsedTrustProxy = ['true', '1', 'yes'].includes(rawTrustProxy.toLowerCase())
+    ? true
+    : ['false', '0', 'no'].includes(rawTrustProxy.toLowerCase())
+      ? false
+      : (/^\d+$/.test(rawTrustProxy) ? Number(rawTrustProxy) : rawTrustProxy);
+  app.set('trust proxy', parsedTrustProxy);
+}
 
 assertProductionSecrets();
 
@@ -25,7 +39,7 @@ assertProductionSecrets();
 const db = require('./models');
 
 // 中间件
-app.use(cors());
+app.use(cors({ exposedHeaders: [RENEWED_TOKEN_HEADER] }));
 app.use(bodyParser.json({ limit: '10mb' }));
 app.use(bodyParser.urlencoded({ limit: '10mb', extended: true }));
 app.use(morgan('dev'));
@@ -58,18 +72,10 @@ if (typeof requirePasswordChange !== 'function') {
 // ======================================================================
 // 新增：动态生成前端运行时配置
 app.get('/app-config.js', async (req, res) => {
-  const apiPublicHost = process.env.API_PUBLIC_HOST;
+  const configuredHost = String(process.env.API_PUBLIC_HOST || '').trim().replace(/\/+$/, '');
+  const fallbackHost = `${req.protocol}://${req.get('host')}`;
+  const apiPublicHost = configuredHost || fallbackHost;
   const apiBasePath = '/api';
-
-  if (!apiPublicHost) {
-    console.error('FATAL ERROR: API_PUBLIC_HOST environment variable is not set.');
-    const errorScript = `
-        console.error("Frontend runtime configuration failed: API_PUBLIC_HOST is not set on the server.");
-        window.runtimeConfig = { error: "Configuration load failed" };
-      `;
-    res.type('application/javascript');
-    return res.status(500).send(errorScript);
-  }
 
   const configScript = buildRuntimeConfigScript({
     apiBaseUrl: `${apiPublicHost}${apiBasePath}`,

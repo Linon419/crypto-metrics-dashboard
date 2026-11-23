@@ -167,7 +167,8 @@ router.get('/trends', async (req, res) => {
           model: Coin,
           as: 'coin',
           attributes: ['symbol', 'name'],
-          where: coinWhere
+          where: coinWhere,
+          required: true,
         }],
         order: [['date', 'ASC'], ['timestamp', 'ASC'], ['id', 'ASC']],
         limit: parsedLimit
@@ -186,7 +187,8 @@ router.get('/trends', async (req, res) => {
       
       // 按币种分组
       metrics.forEach(m => {
-        const coinSymbol = symbol || m.coin.symbol;
+        const coinSymbol = symbol || m.coin?.symbol;
+        if (!coinSymbol) return;
         if (!trends[coinSymbol]) {
           trends[coinSymbol] = {
             symbol: coinSymbol,
@@ -205,7 +207,8 @@ router.get('/trends', async (req, res) => {
     } else {
       // 返回所有指标
       metrics.forEach(m => {
-        const coinSymbol = symbol || m.coin.symbol;
+        const coinSymbol = symbol || m.coin?.symbol;
+        if (!coinSymbol) return;
         if (!trends[coinSymbol]) {
           trends[coinSymbol] = {
             symbol: coinSymbol,

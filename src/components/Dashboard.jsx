@@ -354,13 +354,15 @@ function Dashboard() {
     loadData();
 
     const refreshInterval = setInterval(() => {
-      loadData(false, { background: true });
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadData(false, { background: true });
+      }
     }, 5 * 60 * 1000);
 
     return () => clearInterval(refreshInterval);
   }, [loadData, refreshAvailableDates]); // loadData is now stable due to useCallback
 
-  const applyHistoricalData = (selectedDateStr, historicalData) => {
+  const applyHistoricalData = useCallback((selectedDateStr, historicalData) => {
     if (!historicalData || !historicalData.success) {
       throw new Error(historicalData?.error || '获取历史数据失败');
     }
@@ -382,15 +384,15 @@ function Dashboard() {
     });
 
     setApiStatus({ ok: true, message: `历史数据加载成功 (${selectedDateStr})` });
-  };
+  }, []);
 
-  const loadHistoricalDate = async (dateStr, requestId) => {
+  const loadHistoricalDate = useCallback(async (dateStr, requestId) => {
     console.log(`加载 ${dateStr} 的历史数据...`);
     const historicalData = await fetchDataByDate(dateStr);
     if (activeDataRequestRef.current !== requestId) return false;
     applyHistoricalData(dateStr, historicalData);
     return true;
-  };
+  }, [applyHistoricalData]);
 
   const resolveSelectableDate = (date) => {
     if (!date) return;
@@ -426,10 +428,13 @@ function Dashboard() {
     setSelectedDate(nextDate);
 
     if (latestAvailableDateStr && selectedDateStr === latestAvailableDateStr) {
+      viewingLatestRef.current = true;
       loadData(true);
       return;
     }
 
+    // 立即标记为浏览历史日期，阻止请求在途期间后台 5 分钟刷新覆盖回最新一天
+    viewingLatestRef.current = false;
     setLoading(true);
     setError(null);
 
@@ -498,21 +503,52 @@ function Dashboard() {
     handleCoinSelect(symbol, { scrollToDetail: true });
   }, [handleCoinSelect]);
 
-  // Refresh data manually
-  const handleRefresh = useCallback(() => {
-    console.log('[Dashboard] Force refreshing all data...');
-    loadData(true); // 强制刷新，绕过缓存
+  // Refresh data manually（若当前正在查看历史日期则刷新该历史日期数据，不强行跳回最新一天）
+  const handleRefresh = useCallback(async () => {
+    console.log('[Dashboard] Force refreshing data...');
     refreshFavorites();
-  }, [loadData, refreshFavorites]);
+    const currentSelectedStr = selectedDate ? selectedDate.format('YYYY-MM-DD') : '';
+    const onHistoricalView = Boolean(
+      currentSelectedStr
+      && latestAvailableDateStr
+      && currentSelectedStr !== latestAvailableDateStr
+    );
+    if (onHistoricalView) {
+      const requestId = activeDataRequestRef.current + 1;
+      activeDataRequestRef.current = requestId;
+      viewingLatestRef.current = false;
+      setLoading(true);
+      setError(null);
+      try {
+        await loadHistoricalDate(currentSelectedStr, requestId);
+      } catch (err) {
+        if (activeDataRequestRef.current === requestId) {
+          setError(`加载 ${currentSelectedStr} 的数据失败: ${err.message}`);
+        }
+      } finally {
+        if (activeDataRequestRef.current === requestId) {
+          setLoading(false);
+        }
+      }
+      return;
+    }
+    loadData(true); // 强制刷新，绕过缓存
+  }, [latestAvailableDateStr, loadData, loadHistoricalDate, refreshFavorites, selectedDate]);
+
+  const klineBackfillInFlightRef = useRef(false);
+  const klineBackfillNotifiedJobIdRef = useRef(null);
 
   const stopKlineBackfillPolling = useCallback(() => {
     if (klineBackfillPollRef.current) {
       clearInterval(klineBackfillPollRef.current);
       klineBackfillPollRef.current = null;
     }
+    klineBackfillInFlightRef.current = false;
   }, []);
 
   const refreshKlineBackfillStatus = useCallback(async () => {
+    if (klineBackfillInFlightRef.current) return;
+    klineBackfillInFlightRef.current = true;
     try {
       const result = await fetchKlineBackfillStatus();
       const job = result?.job || null;
@@ -520,24 +556,28 @@ function Dashboard() {
 
       if (job && KLINE_BACKFILL_DONE_STATUSES.has(job.status)) {
         stopKlineBackfillPolling();
-        if (job.status === 'completed') {
-          notification.success({
-            message: 'K线回补完成',
-            description: `已保存 ${job.saved || 0} 根K线，处理 ${job.completedCoins || 0} 个币种周期`,
-            duration: 4,
-          });
-        } else if (job.status === 'completed_with_errors') {
-          notification.warning({
-            message: 'K线回补完成，有部分失败',
-            description: `成功 ${job.completedCoins || 0} 个币种周期，失败 ${job.failedCoins || 0} 个`,
-            duration: 6,
-          });
-        } else {
-          notification.error({
-            message: 'K线回补失败',
-            description: job.error || '后台任务异常',
-            duration: 6,
-          });
+        const doneKey = `${job.id || job.startedAt || 'job'}:${job.status}`;
+        if (klineBackfillNotifiedJobIdRef.current !== doneKey) {
+          klineBackfillNotifiedJobIdRef.current = doneKey;
+          if (job.status === 'completed') {
+            notification.success({
+              message: 'K线回补完成',
+              description: `已保存 ${job.saved || 0} 根K线，处理 ${job.completedCoins || 0} 个币种周期`,
+              duration: 4,
+            });
+          } else if (job.status === 'completed_with_errors') {
+            notification.warning({
+              message: 'K线回补完成，有部分失败',
+              description: `成功 ${job.completedCoins || 0} 个币种周期，失败 ${job.failedCoins || 0} 个`,
+              duration: 6,
+            });
+          } else {
+            notification.error({
+              message: 'K线回补失败',
+              description: job.error || '后台任务异常',
+              duration: 6,
+            });
+          }
         }
       }
     } catch (error) {
@@ -547,6 +587,8 @@ function Dashboard() {
         description: error.message || '无法读取后台任务状态',
         duration: 5,
       });
+    } finally {
+      klineBackfillInFlightRef.current = false;
     }
   }, [stopKlineBackfillPolling]);
 
@@ -640,7 +682,7 @@ function Dashboard() {
     setApiStatus({ ok: false, message: '正在检查API连接...' });
 
     try {
-      await fetchLatestMetrics(); // This function itself will try to fetch from /data/latest
+      await fetchLatestMetrics(true); // 必须强制绕过内存缓存，否则后端宕机时在 5 分钟内仍假阳性报正常
       setApiStatus({ ok: true, message: 'API连接正常，服务器响应成功' });
     } catch (err) {
       setApiStatus({
@@ -789,7 +831,7 @@ function Dashboard() {
   const marketCoins = useMemo(() => Array.isArray(allCoins) ? allCoins : [], [allCoins]);
   const selectedDateStr = selectedDate ? selectedDate.format('YYYY-MM-DD') : '';
   const isViewingLatest = latestAvailableDateStr
-    ? latestDateStr === latestAvailableDateStr
+    ? (selectedDateStr === latestAvailableDateStr && latestDateStr === latestAvailableDateStr)
     : Boolean(latestDateStr && selectedDateStr === latestDateStr);
   // 后台刷新回调里读不到最新的渲染值，用 ref 同步一份
   useEffect(() => {

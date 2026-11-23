@@ -1,6 +1,23 @@
 // src/hooks/useFavorites.js
-import { useState, useEffect, useCallback } from 'react';
-import { fetchFavorites, toggleFavorite } from '../services/api';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { addFavorite, fetchFavorites, removeFavorite } from '../services/api';
+
+function readStoredFavorites() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem('favoriteCrypto') || '[]');
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredFavorites(items) {
+  try {
+    localStorage.setItem('favoriteCrypto', JSON.stringify(items));
+  } catch {
+    // ignore storage failure
+  }
+}
 
 /**
  * 收藏功能Hook，用于管理币种收藏状态
@@ -10,6 +27,12 @@ export const useFavorites = () => {
   const [favorites, setFavorites] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const favoritesRef = useRef([]);
+
+  const applyFavorites = useCallback((nextFavorites) => {
+    favoritesRef.current = nextFavorites;
+    setFavorites(nextFavorites);
+  }, []);
   
   // 加载收藏列表
   const loadFavorites = useCallback(async (forceRefresh = false) => {
@@ -18,77 +41,59 @@ export const useFavorites = () => {
       setError(null);
 
       // 从localStorage获取缓存数据以快速显示
-      const cachedFavorites = JSON.parse(localStorage.getItem('favoriteCrypto') || '[]');
-      console.log('[收藏加载] 本地缓存数据:', cachedFavorites);
-      setFavorites(cachedFavorites);
+      const cachedFavorites = readStoredFavorites();
+      applyFavorites(cachedFavorites);
 
       // 从服务器获取最新数据
-      console.log('[收藏加载] 开始从服务器获取数据...');
       const serverFavorites = await fetchFavorites(forceRefresh);
-      console.log('[收藏加载] 服务器返回数据:', serverFavorites);
 
       // 只有当服务器数据有效时才更新
       if (Array.isArray(serverFavorites)) {
-        setFavorites(serverFavorites);
-        // 同步更新本地缓存
-        localStorage.setItem('favoriteCrypto', JSON.stringify(serverFavorites));
+        applyFavorites(serverFavorites);
+        writeStoredFavorites(serverFavorites);
       } else {
         console.warn('[收藏加载] 服务器返回无效数据，保持本地缓存');
       }
     } catch (err) {
       console.error('[收藏加载] 服务器请求失败:', err);
-
-      // 如果API请求失败，使用本地缓存
-      const cachedFavorites = JSON.parse(localStorage.getItem('favoriteCrypto') || '[]');
-      setFavorites(cachedFavorites);
-
-      // 设置错误信息
+      const cachedFavorites = readStoredFavorites();
+      applyFavorites(cachedFavorites);
       setError(err.displayMessage || err.message || '获取收藏失败');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyFavorites]);
   
-  // 切换收藏状态
+  // 切换收藏状态（基于最新 ref 状态显式调用 addFavorite / removeFavorite，避免先写 localStorage 导致 toggleFavorite 方向反转与连点闭包覆盖）
   const handleToggleFavorite = useCallback(async (symbol) => {
     if (!symbol) return;
 
-    const isCurrentlyFavorited = favorites.includes(symbol);
-    const originalFavorites = [...favorites];
+    const currentFavorites = favoritesRef.current;
+    const isCurrentlyFavorited = currentFavorites.includes(symbol);
+    const optimisticNext = isCurrentlyFavorited
+      ? currentFavorites.filter(s => s !== symbol)
+      : [...currentFavorites, symbol];
 
-    console.log(`[收藏操作] 开始切换 ${symbol}, 当前状态: ${isCurrentlyFavorited ? '已收藏' : '未收藏'}`);
+    applyFavorites(optimisticNext);
+    writeStoredFavorites(optimisticNext);
 
-    // 乐观更新UI
-    const newFavorites = isCurrentlyFavorited
-      ? favorites.filter(s => s !== symbol)
-      : [...favorites, symbol];
-
-    console.log(`[收藏操作] 乐观更新UI: ${symbol} -> ${!isCurrentlyFavorited ? '已收藏' : '未收藏'}`);
-
-    setFavorites(newFavorites);
-    localStorage.setItem('favoriteCrypto', JSON.stringify(newFavorites));
-
-    // 尝试更新服务器
     try {
-      console.log(`[收藏操作] 开始调用服务器API: ${symbol}`);
-      await toggleFavorite(symbol);
-      console.log(`[收藏操作] 服务器API调用成功: ${symbol}`);
-
-      // 成功后，确保本地缓存和UI状态一致
-      localStorage.setItem('favoriteCrypto', JSON.stringify(newFavorites));
-
+      if (isCurrentlyFavorited) {
+        await removeFavorite(symbol);
+      } else {
+        await addFavorite(symbol);
+      }
     } catch (err) {
       console.error(`[收藏操作] 服务器API调用失败: ${symbol}`, err);
-
-      // 一律回滚：保留乐观结果会让本地和服务端（dataCache.favorites）分叉，
-      // 下一次切换会算错方向，"取消收藏"会被当成"添加收藏"发出去
-      console.log(`[收藏操作] 回滚UI状态: ${symbol}`);
-      setFavorites(originalFavorites);
-      localStorage.setItem('favoriteCrypto', JSON.stringify(originalFavorites));
+      // 精确仅回滚本次 symbol 的变更，不影响期间其他币种的并发点击结果
+      const reverted = isCurrentlyFavorited
+        ? (favoritesRef.current.includes(symbol) ? favoritesRef.current : [...favoritesRef.current, symbol])
+        : favoritesRef.current.filter(s => s !== symbol);
+      applyFavorites(reverted);
+      writeStoredFavorites(reverted);
       throw err;
     }
-
-  }, [favorites]);
+  }, [applyFavorites]);
   
   // 检查币种是否已收藏
   const isFavorite = useCallback((symbol) => {

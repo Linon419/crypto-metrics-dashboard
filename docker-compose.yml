@@ -15,7 +15,9 @@ services:
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-5-mini}
       - AI_SETTINGS_ENCRYPTION_KEY=${AI_SETTINGS_ENCRYPTION_KEY:-}
       - DB_STORAGE=/data/db/database.sqlite
-      - JWT_SECRET=${JWT_SECRET}
+      - JWT_SECRET=${JWT_SECRET:?请先在 .env 中设置至少 32 位的随机 JWT_SECRET}
+      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-90d}
+      - TRUST_PROXY=${TRUST_PROXY:-}
       - ADMIN_USERNAME=${ADMIN_USERNAME:-admin}
       - ADMIN_EMAIL=${ADMIN_EMAIL:-admin@example.com}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
@@ -27,14 +29,13 @@ services:
       - API_PUBLIC_HOST=${API_PUBLIC_HOST:-http://localhost:3080}
       - BRANDFETCH_CLIENT_ID=${BRANDFETCH_CLIENT_ID:-}
       # Telegram Bot 配置
-      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - API_BASE_URL=${API_BASE_URL:-http://localhost:3001/api}
-      - ADMIN_CHAT_IDS=${ADMIN_CHAT_IDS}
+      - ADMIN_CHAT_IDS=${ADMIN_CHAT_IDS:-}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - BOT_API_TIMEOUT_MS=${BOT_API_TIMEOUT_MS:-20000}
       - TZ=${TZ:-Asia/Shanghai}
     volumes:
-      - /root/crypto-dashboard/data:/data/db
+      # 默认挂载当前目录 ./data；已有服务器若使用旧路径可在 .env 设置 DATA_VOLUME_PATH=/root/crypto-dashboard/data
+      - ${DATA_VOLUME_PATH:-./data}:/data/db
       - ./telegram-bot/data:/app/telegram-bot/data
-
-volumes:
-  sqlite-data:
-  data-volume:

@@ -181,6 +181,11 @@ function attachKlineWebSocketServer({
   });
 
   wss.on('connection', async (client, request) => {
+    // 必须在异步鉴权之前立即绑定 error 监听，防止鉴权窗口内畸形帧抛出未捕获异常杀掉进程
+    client.on('error', (error) => {
+      logger.warn?.('[kline-ws] Client error:', error.message);
+    });
+
     let authentication;
     try {
       authentication = await authenticateRequest({ request, db });
@@ -357,10 +362,6 @@ function attachKlineWebSocketServer({
 
     client.on('close', () => {
       teardown();
-    });
-
-    client.on('error', (error) => {
-      logger.warn?.('[kline-ws] Client error:', error.message);
     });
 
     connectUpstream();

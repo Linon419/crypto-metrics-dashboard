@@ -7,9 +7,10 @@ jest.mock('react-router-dom', () => {
     BrowserRouter: ({ children }) => <div>{children}</div>,
     Link: ({ children, to, ...props }) => <a href={to} {...props}>{children}</a>,
     Navigate: () => null,
+    Outlet: () => null,
     Route: ({ path, element }) => (path === '/login' ? element : null),
     Routes: ({ children }) => <>{children}</>,
-    useLocation: () => ({ pathname: '/login' }),
+    useLocation: () => ({ pathname: '/login', state: null }),
     useNavigate: () => jest.fn(),
   };
 }, { virtual: true });

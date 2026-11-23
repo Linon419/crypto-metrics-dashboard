@@ -40,10 +40,16 @@ function copyDirectory(source, destination) {
       entry.name === 'node_modules' ||
       entry.name === 'client' ||
       entry.name === 'output' ||
+      entry.name === 'data' ||
+      entry.name === '.DS_Store' ||
       entry.name === '.env' ||
+      entry.name.startsWith('.env.') ||
+      entry.name.endsWith('.key') ||
       entry.name.endsWith('.sqlite') ||
       entry.name.endsWith('.sqlite3') ||
-      entry.name.endsWith('.db')
+      entry.name.includes('.sqlite-') ||
+      entry.name.endsWith('.db') ||
+      entry.name.includes('.db-')
     ) {
       continue;
     }
@@ -72,7 +78,15 @@ function copyDatabaseIfRequested() {
     throw new Error(`--include-db was requested, but ${databasePath} does not exist`);
   }
 
-  fs.copyFileSync(databasePath, path.join(PACKAGE_DIR, 'database.sqlite'));
+  const targetDbPath = path.join(PACKAGE_DIR, 'database.sqlite');
+  // 优先使用 sqlite3 VACUUM INTO 在线安全备份，确保 WAL 未合并变更完整且一致性完好
+  if (commandExists('sqlite3')) {
+    removeIfExists(targetDbPath);
+    const escapedTarget = targetDbPath.replace(/'/g, "''");
+    execFileSync('sqlite3', [databasePath, `VACUUM INTO '${escapedTarget}';`], { stdio: 'ignore' });
+    return;
+  }
+  fs.copyFileSync(databasePath, targetDbPath);
 }
 
 function createZip() {

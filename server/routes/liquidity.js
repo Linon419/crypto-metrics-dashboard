@@ -66,7 +66,7 @@ router.post('/', requireAdmin, async (req, res) => {
       total_market_fund_change,
       comments,
       daily_reminder
-    } = req.body;
+    } = req.body || {};
     
     // 验证必要字段
     if (!date) {

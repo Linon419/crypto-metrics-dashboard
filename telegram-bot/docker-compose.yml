@@ -7,8 +7,10 @@ services:
     environment:
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
       - API_BASE_URL=${API_BASE_URL:-http://localhost:3001/api}
-      - ADMIN_CHAT_IDS=${ADMIN_CHAT_IDS}
-      - TZ=Asia/Shanghai
+      - ADMIN_CHAT_IDS=${ADMIN_CHAT_IDS:-}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
+      - BOT_API_TIMEOUT_MS=${BOT_API_TIMEOUT_MS:-20000}
+      - TZ=${TZ:-Asia/Shanghai}
     volumes:
       - ./data:/app/data
     restart: unless-stopped

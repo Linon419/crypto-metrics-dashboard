@@ -108,6 +108,84 @@ function getDefaultLogoCacheDir() {
   return path.resolve(process.cwd(), 'data', 'logos');
 }
 
+const net = require('net');
+const dns = require('dns').promises;
+
+function escapeXmlText(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function isPrivateOrReservedIp(ip) {
+  if (!ip || typeof ip !== 'string') return true;
+  const trimmed = ip.trim().toLowerCase();
+  if (trimmed.startsWith('::ffff:')) {
+    return isPrivateOrReservedIp(trimmed.slice(7));
+  }
+  const version = net.isIP(trimmed);
+  if (version === 4) {
+    const parts = trimmed.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // Multicast / reserved
+    return false;
+  }
+  if (version === 6) {
+    if (trimmed === '::' || trimmed === '::1') return true;
+    if (trimmed.startsWith('fe80:') || trimmed.startsWith('fc') || trimmed.startsWith('fd')) return true;
+    return false;
+  }
+  return true;
+}
+
+function isSafeExternalLogoUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!hostname || hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local')) {
+    return false;
+  }
+  if (net.isIP(hostname)) {
+    return !isPrivateOrReservedIp(hostname);
+  }
+  return true;
+}
+
+async function assertSafeLogoDestination(rawUrl) {
+  if (!isSafeExternalLogoUrl(rawUrl)) {
+    throw new Error('Blocked unsafe logo URL');
+  }
+  const parsed = new URL(rawUrl);
+  const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+  if (!net.isIP(hostname)) {
+    let records;
+    try {
+      records = await dns.lookup(hostname, { all: true });
+    } catch {
+      throw new Error(`Unable to resolve logo host: ${hostname}`);
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error(`Unable to resolve logo host: ${hostname}`);
+    }
+    if (records.some(record => isPrivateOrReservedIp(record.address))) {
+      throw new Error('Blocked private network logo host');
+    }
+  }
+}
 function createSvgResponse(svg, source) {
   return {
     body: Buffer.from(svg.trim(), 'utf8'),
@@ -120,9 +198,10 @@ function createSvgResponse(svg, source) {
 
 function buildFallbackLogoSvg(symbol) {
   const normalizedSymbol = normalizeSymbol(symbol);
-  const displayText = normalizedSymbol.slice(0, 4) || '?';
+  const rawDisplay = normalizedSymbol.slice(0, 4) || '?';
+  const displayText = escapeXmlText(rawDisplay);
   const [background, foreground] = LOGO_COLORS[hashSymbol(normalizedSymbol) % LOGO_COLORS.length];
-  const fontSize = displayText.length > 3 ? 18 : displayText.length > 2 ? 21 : 24;
+  const fontSize = rawDisplay.length > 3 ? 18 : rawDisplay.length > 2 ? 21 : 24;
   return `
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect width="64" height="64" rx="32" fill="${background}"/>
@@ -335,7 +414,9 @@ const LOGO_DOMAIN_PATTERN = /^(?=.{3,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?
 
 function getRemoteLogoUrl(symbol, explicitLogoUrl) {
   const trimmedLogoUrl = String(explicitLogoUrl || '').trim();
-  if (/^https?:\/\//i.test(trimmedLogoUrl)) return trimmedLogoUrl;
+  if (/^https?:\/\//i.test(trimmedLogoUrl) && isSafeExternalLogoUrl(trimmedLogoUrl)) {
+    return trimmedLogoUrl;
+  }
 
   const normalizedSymbol = normalizeSymbol(symbol);
   const explicitDomain = trimmedLogoUrl.toLowerCase();
@@ -410,8 +491,16 @@ async function writeCachedLogo(cacheDir, cacheKey, payload) {
 }
 
 async function downloadRemoteLogo(url, httpClient = axios) {
+  if (!isSafeExternalLogoUrl(url)) {
+    throw new Error('Blocked unsafe logo URL');
+  }
+  // 真实网络客户端时做 DNS 解析私网拦截，单测传入 mock httpClient 时不依赖外网 DNS
+  if (httpClient === axios) {
+    await assertSafeLogoDestination(url);
+  }
   const response = await httpClient.get(url, {
     maxContentLength: MAX_LOGO_BYTES,
+    maxRedirects: 0,
     responseType: 'arraybuffer',
     timeout: 10000,
     headers: {
@@ -482,5 +571,7 @@ module.exports = {
   getDefaultLogoCacheDir,
   getLogoResponse,
   getRemoteLogoUrl,
+  isPrivateOrReservedIp,
+  isSafeExternalLogoUrl,
   normalizeSymbol,
 };

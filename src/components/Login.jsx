@@ -3,24 +3,33 @@ import React, { useEffect } from 'react';
 import { Form, Input, Button, Card, Typography, Alert, Space } from 'antd';
 import { UserOutlined, LockOutlined } from '@ant-design/icons';
 import { useDispatch, useSelector } from 'react-redux';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { login as loginApi } from '../services/api';
 import { loginStart, loginSuccess, loginFailure, clearError } from '../redux/slices/authSlice';
 
 const { Title, Text } = Typography;
 
+function resolveRedirectTarget(location) {
+  const from = location?.state?.from;
+  if (!from || typeof from.pathname !== 'string') return '/dashboard';
+  if (from.pathname === '/login' || from.pathname === '/register') return '/dashboard';
+  return `${from.pathname}${from.search || ''}${from.hash || ''}`;
+}
+
 function Login() {
   const [form] = Form.useForm();
   const dispatch = useDispatch();
   const navigate = useNavigate();
+  const location = useLocation();
   const { loading, error, isAuthenticated } = useSelector(state => state.auth);
+  const redirectTarget = resolveRedirectTarget(location);
   
   // Redirect if already authenticated
   useEffect(() => {
     if (isAuthenticated) {
-      navigate('/dashboard');
+      navigate(redirectTarget, { replace: true });
     }
-  }, [isAuthenticated, navigate]);
+  }, [isAuthenticated, navigate, redirectTarget]);
   
   // Clear error when component unmounts
   useEffect(() => {
@@ -34,7 +43,7 @@ function Login() {
       dispatch(loginStart());
       const data = await loginApi(values);
       dispatch(loginSuccess(data));
-      navigate('/dashboard');
+      navigate(redirectTarget, { replace: true });
     } catch (error) {
       dispatch(loginFailure(error.displayMessage || error.response?.data?.error || error.message || 'Login failed'));
     }

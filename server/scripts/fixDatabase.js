@@ -1,29 +1,12 @@
 // server/scripts/fixDatabase.js
-// 修复版 - 解决模型关联问题
-const { Sequelize } = require('sequelize');
+// 修复版 - 复用统一的 db.sequelize 实例，避免双连接事务造成 SQLITE_BUSY
 const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../../.env') });
 require('dotenv').config({ path: path.resolve(__dirname, '../.env') });
 
-// 根据环境获取配置
-const env = process.env.NODE_ENV || 'development';
-const config = require('../config/config.json')[env];
-
-// 创建与数据库的连接
-const sequelize = new Sequelize(
-  config.database, 
-  config.username, 
-  config.password, 
-  {
-    host: config.host,
-    dialect: config.dialect,
-    storage: config.storage, // SQLite需要
-    logging: console.log, // 显示所有SQL查询
-  }
-);
-
-// 直接导入整个模型库，而不是单独加载模型
-// 这样可以确保所有模型及其关联都被正确加载
+// 直接导入整个模型库，复用同一个 sequelize 连接与关联定义
 const db = require('../models');
+const sequelize = db.sequelize;
 
 // 定义要修复的日期
 const targetDate = '2025-05-09'; // 5.9日期，格式为YYYY-MM-DD

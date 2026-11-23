@@ -18,35 +18,11 @@ if ! grep -q "TELEGRAM_BOT_TOKEN=" .env || grep -q "your_telegram_bot_token_here
     exit 1
 fi
 
-if ! grep -q "BOT_API_USERNAME=" .env || ! grep -q "BOT_API_PASSWORD=" .env; then
-    echo "⚠️  警告: 未找到 API 认证配置"
-    echo "机器人需要 API 认证才能访问数据"
-    echo ""
-    echo "请运行以下命令设置 API 认证:"
-    echo "npm run setup"
-    echo ""
-    read -p "是否要现在运行设置脚本? (y/n): " -n 1 -r
-    echo
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
-        node setup-bot-user.js
-        if [ $? -ne 0 ]; then
-            echo "❌ API 认证设置失败"
-            exit 1
-        fi
-    else
-        echo "⚠️  跳过 API 认证设置，机器人可能无法正常工作"
-    fi
-fi
-
-# 创建数据目录
-mkdir -p data
+# 创建数据与日志目录
+mkdir -p data logs
 
 echo "📦 安装依赖..."
 npm install
-
-echo "🧪 运行测试检查..."
-# 这里可以添加测试命令
-# npm test
 
 echo "🔄 停止现有的机器人进程..."
 # 使用 PM2 管理进程
@@ -55,7 +31,11 @@ if command -v pm2 &> /dev/null; then
     pm2 delete crypto-telegram-bot 2>/dev/null || true
     
     echo "🚀 启动机器人 (使用 PM2)..."
-    pm2 start bot.js --name crypto-telegram-bot --restart-delay=5000
+    if [ -f ecosystem.config.js ]; then
+        pm2 start ecosystem.config.js
+    else
+        pm2 start bot.js --name crypto-telegram-bot --restart-delay=5000
+    fi
     pm2 save
     
     echo "📊 显示状态..."

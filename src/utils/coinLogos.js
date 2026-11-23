@@ -79,11 +79,25 @@ function buildSvgDataUrl(svg) {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
+function shortStringHash(value) {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i += 1) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
 export function getCoinLogoFallbackUrl(symbol) {
   const normalizedSymbol = normalizeSymbol(symbol);
-  const displayText = normalizedSymbol.slice(0, 4) || '?';
+  const rawDisplay = normalizedSymbol.slice(0, 4) || '?';
+  const displayText = rawDisplay
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
   const [background, foreground] = LOGO_COLORS[hashSymbol(normalizedSymbol) % LOGO_COLORS.length];
-  const fontSize = displayText.length > 3 ? 18 : displayText.length > 2 ? 21 : 24;
+  const fontSize = rawDisplay.length > 3 ? 18 : rawDisplay.length > 2 ? 21 : 24;
   const svg = `
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
       <rect width="64" height="64" rx="32" fill="${background}"/>
@@ -147,5 +161,8 @@ export function getCoinLogoUrl(symbol, explicitLogoUrl) {
     if (clientId) return getBrandfetchLogoUrl(normalizedSymbol, clientId);
   }
 
-  return `${getApiBaseUrl()}/logos/${encodeURIComponent(normalizedSymbol)}?v=${LOGO_CACHE_VERSION}`;
+  const versionTag = trimmedLogoUrl
+    ? `${LOGO_CACHE_VERSION}-${shortStringHash(trimmedLogoUrl)}`
+    : LOGO_CACHE_VERSION;
+  return `${getApiBaseUrl()}/logos/${encodeURIComponent(normalizedSymbol)}?v=${versionTag}`;
 }

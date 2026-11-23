@@ -62,6 +62,7 @@ async function fetchBinanceUsdmPerpetualMinuteClose({
       accept: 'application/json',
       'user-agent': 'crypto-metrics-dashboard/0.1',
     },
+    signal: typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(15000) : undefined,
   });
 
   if (!response.ok) {

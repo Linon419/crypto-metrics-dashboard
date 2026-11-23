@@ -113,19 +113,25 @@ else
     echo "TELEGRAM_BOT_TOKEN not set, skipping Telegram bot."
 fi
 
-# 任一关键进程退出即退出容器，交给 restart 策略拉起
+# 任一关键进程退出即优雅停止另一进程并等待其安全落盘，再退出容器交给 restart 策略拉起
 while true; do
     if ! kill -0 "$API_PID" 2>/dev/null; then
         echo "API server exited, shutting down container."
-        [ -n "$BOT_PID" ] && kill -TERM "$BOT_PID" 2>/dev/null
+        if [ -n "$BOT_PID" ]; then
+            kill -TERM "$BOT_PID" 2>/dev/null
+            wait "$BOT_PID" 2>/dev/null
+        fi
         exit 1
     fi
     if [ -n "$BOT_PID" ] && ! kill -0 "$BOT_PID" 2>/dev/null; then
         echo "Telegram bot exited, shutting down container."
         kill -TERM "$API_PID" 2>/dev/null
+        wait "$API_PID" 2>/dev/null
         exit 1
     fi
-    sleep 5
+    sleep 5 &
+    SLEEP_PID=$!
+    wait "$SLEEP_PID" 2>/dev/null
 done
 EOF
 

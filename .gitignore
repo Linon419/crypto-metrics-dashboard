@@ -13,7 +13,13 @@
 # Database files
 *.sqlite
 *.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 database.sqlite
 server/database.sqlite
 .database.sqlite

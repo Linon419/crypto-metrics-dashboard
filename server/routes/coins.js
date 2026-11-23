@@ -583,8 +583,6 @@ router.get('/:symbol/klines', async (req, res) => {
       return res.status(404).json({ error: 'Coin not found' });
     }
 
-    await CoinKline.sync();
-    await CoinKlineMapping?.sync?.();
     const klineMapping = CoinKlineMapping?.findOne
       ? await CoinKlineMapping.findOne({
         where: { coin_id: coin.id },
@@ -721,7 +719,7 @@ router.get('/:symbol/klines', async (req, res) => {
 // 创建新币种
 router.post('/', requireAdmin, async (req, res) => {
   try {
-    const { symbol, name, current_price, logo_url } = req.body;
+    const { symbol, name, current_price, logo_url } = req.body || {};
 
     // 只判空会让 {"symbol": 123} 通过校验，随后 toUpperCase 抛错变成 500
     if (typeof symbol !== 'string' || symbol.trim() === '' || typeof name !== 'string' || name.trim() === '') {
@@ -758,18 +756,18 @@ router.post('/', requireAdmin, async (req, res) => {
 router.put('/:id', requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
-    const { name, current_price, logo_url } = req.body;
+    const { name, current_price, logo_url } = req.body || {};
     
     const coin = await Coin.findByPk(id);
     if (!coin) {
       return res.status(404).json({ error: 'Coin not found' });
     }
     
-    // 更新币种
+    // 更新币种（允许显式置空 logo_url）
     await coin.update({
-      name: name || coin.name,
+      name: (typeof name === 'string' && name.trim() !== '') ? name.trim() : coin.name,
       current_price: current_price !== undefined ? current_price : coin.current_price,
-      logo_url: logo_url || coin.logo_url
+      logo_url: logo_url !== undefined ? (logo_url || null) : coin.logo_url
     });
     
     res.json(coin);

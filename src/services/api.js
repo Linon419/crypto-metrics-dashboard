@@ -139,11 +139,8 @@ export const submitRawData = async (rawData) => {
       rawData,
       clientTimezoneOffsetMinutes: getRawDataTimezoneOffset(rawData),
     };
-    const response = await callApiWithRetry(
-      () => api.post('/data/input', requestBody, { timeout: 420000 }), // 7分钟超时，处理大量数据（留出比服务器更多的缓冲时间）
-      3,
-      3000
-    );
+    // 非幂等的 AI 解析写接口不自动重试，防止网关超时导致重复计费与重复写库
+    const response = await api.post('/data/input', requestBody, { timeout: 420000 });
 
     if (response.data && response.data.success) {
       console.log('数据提交成功，清除相关缓存...');
@@ -490,16 +487,20 @@ export const exportAllData = async (forceRefresh = false) => {
       ])
     );
 
-    for (const symbol of symbolsForChartHistory) {
-      if (!symbol || symbol === 'UNKNOWN') continue;
-      try {
-        // fetchCoinMetrics 用于获取图表所需的处理过的历史数据
-        const chartMetrics = await fetchCoinMetrics(symbol); // 这会使用其内部的缓存和API调用
-        historicalChartData[symbol] = chartMetrics;
-      } catch (err) {
-        console.warn(`[ExportAllData] Failed to fetch chart history for ${symbol}:`, err.displayMessage || err.message);
-        historicalChartData[symbol] = []; // 导出宁可缺失，也不能写入编造的数据
-      }
+    // 有限并发（并发度 6）拉取图表历史，避免大量币种串行阻塞导出
+    const validSymbols = symbolsForChartHistory.filter(sym => sym && sym !== 'UNKNOWN');
+    const EXPORT_CONCURRENCY = 6;
+    for (let index = 0; index < validSymbols.length; index += EXPORT_CONCURRENCY) {
+      const chunk = validSymbols.slice(index, index + EXPORT_CONCURRENCY);
+      await Promise.all(chunk.map(async (symbol) => {
+        try {
+          const chartMetrics = await fetchCoinMetrics(symbol);
+          historicalChartData[symbol] = chartMetrics;
+        } catch (err) {
+          console.warn(`[ExportAllData] Failed to fetch chart history for ${symbol}:`, err.displayMessage || err.message);
+          historicalChartData[symbol] = [];
+        }
+      }));
     }
 
     const exportData = {
@@ -522,13 +523,9 @@ export const exportAllData = async (forceRefresh = false) => {
     return exportData;
   } catch (error) {
     console.error('导出所有数据库数据最终失败:', error.displayMessage || error.message);
-    return {
-      metadata: { exportDate: new Date().toISOString(), error: true, errorMessage: error.displayMessage || error.message },
-      // 返回部分数据或空结构
-      allCoinsInfo: [], allHistoricalMetricsRaw: [], allLiquidityHistory: [],
-      latestProcessedData: dataCache.latestMetrics || getFallbackMetricsData(),
-      historicalChartData: {}
-    };
+    const exportError = new Error(error.displayMessage || error.message || '导出数据库数据失败');
+    exportError.response = error.response;
+    throw exportError;
   }
 };
 

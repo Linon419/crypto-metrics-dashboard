@@ -4,9 +4,12 @@ const { Op } = require('sequelize');
 
 const {
   normalizeUsername,
+  shouldRenewAuthToken,
   signAuthToken,
   validatePassword,
 } = require('../utils/authSecurity');
+const { DEFAULT_JWT_EXPIRES_IN, RENEWED_TOKEN_HEADER } = require('../utils/authConfig');
+const jwt = require('jsonwebtoken');
 const {
   authenticateUser,
   changeOwnPassword,
@@ -36,9 +39,15 @@ function createUser(overrides = {}) {
 }
 
 function createResponse() {
+  const headers = {};
   return {
     statusCode: 200,
     body: null,
+    headers,
+    set(name, value) {
+      headers[name] = value;
+      return this;
+    },
     status(code) {
       this.statusCode = code;
       return this;
@@ -84,6 +93,28 @@ async function run() {
   const accepted = await invokeMiddleware(middleware, token);
   assert.strictEqual(accepted.nextCalled, true);
   assert.strictEqual(accepted.req.user.role, 'admin');
+  assert.strictEqual(DEFAULT_JWT_EXPIRES_IN, '90d');
+  const decodedDefault = jwt.decode(token);
+  assert.strictEqual(decodedDefault.exp - decodedDefault.iat, 90 * 24 * 60 * 60, '默认登录有效期应延长至 90 天');
+  assert.strictEqual(accepted.res.headers[RENEWED_TOKEN_HEADER], undefined, '新签发 Token 剩余 >= 45d 时不应重复续期');
+
+  // 滑动续期测试：当剩余时间少于总时长一半时应自动返回 X-Renewed-Token
+  const nowSec = Math.floor(Date.now() / 1000);
+  const halfExpiredToken = jwt.sign({
+    id: currentUser.id,
+    username: currentUser.username,
+    role: currentUser.role,
+    authVersion: decodedDefault.authVersion,
+    passwordChangeRecommended: false,
+    iat: nowSec - 60 * 86400,
+    exp: nowSec + 30 * 86400,
+  }, jwtSecret);
+  assert.strictEqual(shouldRenewAuthToken(jwt.decode(halfExpiredToken)), true);
+  const renewed = await invokeMiddleware(middleware, halfExpiredToken);
+  assert.strictEqual(renewed.nextCalled, true);
+  assert.ok(renewed.res.headers[RENEWED_TOKEN_HEADER], '剩余不足一半有效期时必须通过 X-Renewed-Token 自动续期');
+  const renewedClaims = jwt.verify(renewed.res.headers[RENEWED_TOKEN_HEADER], jwtSecret);
+  assert.strictEqual(renewedClaims.exp - renewedClaims.iat, 90 * 24 * 60 * 60);
 
   currentUser.status = 'banned';
   const banned = await invokeMiddleware(middleware, token);

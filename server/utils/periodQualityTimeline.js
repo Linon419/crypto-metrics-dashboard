@@ -29,6 +29,20 @@ function getQualityLookbackStartDate(dateString, lookbackDays = QUALITY_LOOKBACK
   return date.toISOString().slice(0, 10);
 }
 
+function upperBoundByAsc(sortedRows, target) {
+  let low = 0;
+  let high = sortedRows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (compareMetricAsc(sortedRows[mid], target) <= 0) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
 async function attachPeriodQualityToMetrics(metrics = [], options = {}) {
   const {
     coinId,
@@ -41,16 +55,19 @@ async function attachPeriodQualityToMetrics(metrics = [], options = {}) {
     throw new Error('calculatePeriodQualityForDate is required');
   }
 
+  // 升序排好后用二分定位截止下标并直接倒序切片，消除 O(N^2 log N) 重复全量排序
   const historicalRows = historicalMetrics
     .map(toPlainMetric)
     .sort(compareMetricAsc);
 
   return Promise.all(metrics.map(async (metric) => {
     const plainMetric = toPlainMetric(metric);
-    const historyForMetric = historicalRows
-      .filter(row => compareMetricAsc(row, plainMetric) <= 0)
-      .sort(compareMetricDesc)
-      .slice(0, lookbackDays);
+    const endIdx = upperBoundByAsc(historicalRows, plainMetric);
+    const startIdx = Math.max(0, endIdx - lookbackDays);
+    const historyForMetric = [];
+    for (let i = endIdx - 1; i >= startIdx; i -= 1) {
+      historyForMetric.push(historicalRows[i]);
+    }
 
     let periodQuality = '数据不足';
     if (historyForMetric.length >= 2) {

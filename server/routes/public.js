@@ -7,6 +7,7 @@ const dataRoutes = require('./data');
 const { verifyToken, requireAdmin } = require('../middleware/auth');
 const { getSystemSettings } = require('../utils/settings');
 const { buildPeriodRiskNotes } = require('../utils/periodRiskNotes');
+const { buildDateVersionWhere, getLatestMetricVersionForDate } = require('../utils/dailyMetrics');
 
 // 公开接口：获取注册状态
 router.get('/registration-status', async (req, res) => {
@@ -51,8 +52,8 @@ async function getPreviousDateWithData(currentDate) {
 router.get('/top-otc-crypto', verifyToken, requireAdmin, async (req, res) => {
   try {
     const latestMetricDateEntry = await DailyMetric.findOne({
-      attributes: ['date'],
-      order: [['date', 'DESC']],
+      attributes: ['date', 'timestamp', 'time_precision'],
+      order: [['date', 'DESC'], ['timestamp', 'DESC'], ['id', 'DESC']],
       raw: true
     });
 
@@ -61,9 +62,10 @@ router.get('/top-otc-crypto', verifyToken, requireAdmin, async (req, res) => {
     }
 
     const latestDate = latestMetricDateEntry.date;
-    const metrics = await DailyMetric.findAll({
+    const latestVersionWhere = buildDateVersionWhere(latestDate, latestMetricDateEntry);
+    const metricsRaw = await DailyMetric.findAll({
       where: {
-        date: latestDate,
+        ...latestVersionWhere,
         otc_index: { [Op.ne]: null }
       },
       include: [{
@@ -73,23 +75,37 @@ router.get('/top-otc-crypto', verifyToken, requireAdmin, async (req, res) => {
         where: { symbol: CRYPTO_SYMBOLS },
         required: true
       }],
-      order: [['otc_index', 'DESC']],
-      limit: 5
+      order: [['timestamp', 'DESC'], ['id', 'DESC']]
     });
+
+    // 每个币种只取同日最新一条，防止同日多版本（如 timestamp=null）导致同一币种重复霸榜
+    const latestByCoin = new Map();
+    for (const metric of metricsRaw) {
+      if (!latestByCoin.has(metric.coin_id)) {
+        latestByCoin.set(metric.coin_id, metric);
+      }
+    }
+    const metrics = Array.from(latestByCoin.values())
+      .sort((a, b) => Number(b.otc_index) - Number(a.otc_index))
+      .slice(0, 5);
 
     const previousDate = await getPreviousDateWithData(latestDate);
     const previousExplosionMap = new Map();
     if (previousDate && metrics.length > 0) {
+      const previousVersion = await getLatestMetricVersionForDate(previousDate);
       const previousMetrics = await DailyMetric.findAll({
         where: {
-          date: previousDate,
+          ...buildDateVersionWhere(previousDate, previousVersion),
           coin_id: metrics.map(metric => metric.coin_id)
         },
         attributes: ['coin_id', 'explosion_index'],
+        order: [['timestamp', 'DESC'], ['id', 'DESC']],
         raw: true
       });
       previousMetrics.forEach(metric => {
-        previousExplosionMap.set(metric.coin_id, metric.explosion_index);
+        if (!previousExplosionMap.has(metric.coin_id)) {
+          previousExplosionMap.set(metric.coin_id, metric.explosion_index);
+        }
       });
     }
 
@@ -133,8 +149,8 @@ router.get('/top-otc-crypto', verifyToken, requireAdmin, async (req, res) => {
 router.get('/bottom-otc-crypto', verifyToken, requireAdmin, async (req, res) => {
   try {
     const latestMetricDateEntry = await DailyMetric.findOne({
-      attributes: ['date'],
-      order: [['date', 'DESC']],
+      attributes: ['date', 'timestamp', 'time_precision'],
+      order: [['date', 'DESC'], ['timestamp', 'DESC'], ['id', 'DESC']],
       raw: true
     });
 
@@ -143,9 +159,10 @@ router.get('/bottom-otc-crypto', verifyToken, requireAdmin, async (req, res) => 
     }
 
     const latestDate = latestMetricDateEntry.date;
-    const metrics = await DailyMetric.findAll({
+    const latestVersionWhere = buildDateVersionWhere(latestDate, latestMetricDateEntry);
+    const metricsRaw = await DailyMetric.findAll({
       where: {
-        date: latestDate,
+        ...latestVersionWhere,
         otc_index: { [Op.ne]: null }
       },
       include: [{
@@ -155,23 +172,36 @@ router.get('/bottom-otc-crypto', verifyToken, requireAdmin, async (req, res) => 
         where: { symbol: CRYPTO_SYMBOLS },
         required: true
       }],
-      order: [['otc_index', 'ASC']],
-      limit: 5
+      order: [['timestamp', 'DESC'], ['id', 'DESC']]
     });
+
+    const latestByCoin = new Map();
+    for (const metric of metricsRaw) {
+      if (!latestByCoin.has(metric.coin_id)) {
+        latestByCoin.set(metric.coin_id, metric);
+      }
+    }
+    const metrics = Array.from(latestByCoin.values())
+      .sort((a, b) => Number(a.otc_index) - Number(b.otc_index))
+      .slice(0, 5);
 
     const previousDate = await getPreviousDateWithData(latestDate);
     const previousExplosionMap = new Map();
     if (previousDate && metrics.length > 0) {
+      const previousVersion = await getLatestMetricVersionForDate(previousDate);
       const previousMetrics = await DailyMetric.findAll({
         where: {
-          date: previousDate,
+          ...buildDateVersionWhere(previousDate, previousVersion),
           coin_id: metrics.map(metric => metric.coin_id)
         },
         attributes: ['coin_id', 'explosion_index'],
+        order: [['timestamp', 'DESC'], ['id', 'DESC']],
         raw: true
       });
       previousMetrics.forEach(metric => {
-        previousExplosionMap.set(metric.coin_id, metric.explosion_index);
+        if (!previousExplosionMap.has(metric.coin_id)) {
+          previousExplosionMap.set(metric.coin_id, metric.explosion_index);
+        }
       });
     }
 

@@ -35,6 +35,22 @@ docker-compose.yml
 logs/
 *.log
 
+# User data, databases, backups, and runtime secrets (NEVER bake into image layers)
+database.sqlite
+database.sqlite-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.db
+*.db-*
+*.key
+backups/
+outputs/
+local-artifacts/
+telegram-bot/data/
+telegram-bot/.env*
+server/.env*
+
 # OS files
 .DS_Store
 Thumbs.db

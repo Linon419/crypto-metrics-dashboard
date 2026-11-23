@@ -99,6 +99,32 @@ async function run() {
       () => UserAuth.makeUserAuthenticatedRequest(456, 'get', '/data/latest'),
       /Forbidden/
     );
+
+    // 回归：本地 Token 过期后 getValidToken 重登若遇 401/403，必须立即清除失效凭据防止每 2 分钟死循环锁死 IP，且并发请求复用单飞登录
+    UserAuth.getUserCredentials = async () => ({
+      username: 'expired-user',
+      password: 'old-password',
+      token: 'expired-jwt',
+      tokenExpiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    let expiredLoginCalls = 0;
+    let expiredClearCalls = 0;
+    UserAuth.loginUser = async () => {
+      expiredLoginCalls += 1;
+      await new Promise(resolve => setTimeout(resolve, 15));
+      return { success: false, status: 401, error: 'Invalid credentials' };
+    };
+    UserAuth.clearUserCredentials = async () => {
+      expiredClearCalls += 1;
+    };
+    const [r1, r2] = await Promise.all([
+      UserAuth.getValidToken(999),
+      UserAuth.getValidToken(999),
+    ]);
+    assert.strictEqual(r1.success, false);
+    assert.strictEqual(r2.success, false);
+    assert.strictEqual(expiredLoginCalls, 1, '同一用户并发过期重登必须共享单飞 Promise');
+    assert.ok(expiredClearCalls >= 1, '过期重登 401 时必须立即清理失效凭据');
   } finally {
     UserAuth.setUserNotifier(null);
     UserAuth.notifiedActionableErrors = new Map();

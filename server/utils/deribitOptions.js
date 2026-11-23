@@ -3,6 +3,12 @@ const USER_AGENT = 'crypto-metrics-dashboard/0.1';
 const INSTRUMENTS_CACHE_TTL_MS = 10 * 60 * 1000;
 const BOOK_SUMMARY_CACHE_TTL_MS = 30 * 1000;
 const TICKER_CACHE_TTL_MS = 10 * 1000;
+const MAX_TICKER_CACHE_ENTRIES = 500;
+const REQUEST_TIMEOUT_MS = 15 * 1000;
+
+function createTimeoutSignal(timeoutMs = REQUEST_TIMEOUT_MS) {
+  return typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined;
+}
 
 const caches = {
   instruments: { expiresAt: 0, data: null },
@@ -47,6 +53,7 @@ async function fetchDeribitJson(method, params, fetchImpl = global.fetch) {
       accept: 'application/json',
       'user-agent': USER_AGENT,
     },
+    signal: createTimeoutSignal(),
   });
 
   if (!response.ok) {
@@ -278,6 +285,20 @@ async function getBtcOptionTicker({ instrumentName, fetchImpl = global.fetch, fo
     updatedAt: new Date(now).toISOString(),
     cacheAgeMs: 0,
   };
+
+  if (caches.tickers.has(instrumentName)) {
+    caches.tickers.delete(instrumentName);
+  } else if (caches.tickers.size >= MAX_TICKER_CACHE_ENTRIES) {
+    // 优先淘汰已过期项，仍超上限则按插入顺序淘汰最旧项
+    for (const [key, entry] of caches.tickers.entries()) {
+      if (entry.expiresAt <= now) {
+        caches.tickers.delete(key);
+      }
+    }
+    while (caches.tickers.size >= MAX_TICKER_CACHE_ENTRIES) {
+      caches.tickers.delete(caches.tickers.keys().next().value);
+    }
+  }
 
   caches.tickers.set(instrumentName, {
     expiresAt: now + TICKER_CACHE_TTL_MS,

@@ -388,7 +388,21 @@ function shouldSkipMarketSync({
 
 function rememberKlineSync(cacheKey, now = Date.now()) {
   if (!cacheKey) return;
-  yahooSyncCache.set(cacheKey, toTimestampMs(now, 'now'));
+  const nowMs = toTimestampMs(now, 'now');
+  if (yahooSyncCache.has(cacheKey)) {
+    yahooSyncCache.delete(cacheKey);
+  } else if (yahooSyncCache.size >= 1000) {
+    const staleThreshold = nowMs - 30 * 60 * 1000;
+    for (const [key, syncedAt] of yahooSyncCache.entries()) {
+      if (!Number.isFinite(syncedAt) || syncedAt < staleThreshold) {
+        yahooSyncCache.delete(key);
+      }
+    }
+    while (yahooSyncCache.size >= 1000) {
+      yahooSyncCache.delete(yahooSyncCache.keys().next().value);
+    }
+  }
+  yahooSyncCache.set(cacheKey, nowMs);
 }
 
 function clearYahooSyncCache() {
@@ -818,6 +832,10 @@ function buildChinaFuturesSinaUrl({
   return `${CHINA_FUTURES_SINA_JSONP_URL}/${encodeURIComponent(callback)}/${service}?${params.toString()}`;
 }
 
+function createKlineFetchTimeoutSignal(timeoutMs = 20000) {
+  return typeof AbortSignal?.timeout === 'function' ? AbortSignal.timeout(timeoutMs) : undefined;
+}
+
 async function fetchKlinesFromUrl(url, fetchImpl, errorPrefix) {
   if (typeof fetchImpl !== 'function') {
     throw new Error('fetch is unavailable in this Node runtime');
@@ -828,6 +846,7 @@ async function fetchKlinesFromUrl(url, fetchImpl, errorPrefix) {
       accept: 'application/json',
       'user-agent': 'crypto-metrics-dashboard/0.1',
     },
+    signal: createKlineFetchTimeoutSignal(),
   });
   const rateLimit = parseBinanceRateLimitHeaders(response.headers);
 
@@ -900,6 +919,7 @@ async function fetchYahooFinanceChart({
       accept: 'application/json',
       'user-agent': 'Mozilla/5.0 crypto-metrics-dashboard/0.1',
     },
+    signal: createKlineFetchTimeoutSignal(),
   });
 
   if (!response.ok) {
@@ -1014,6 +1034,7 @@ async function fetchChinaFuturesSinaKlines({
       accept: 'application/javascript,text/javascript,*/*',
       'user-agent': 'Mozilla/5.0 crypto-metrics-dashboard/0.1',
     },
+    signal: createKlineFetchTimeoutSignal(),
   });
 
   if (!response.ok) {
@@ -1336,6 +1357,35 @@ async function fetchMarketKlinesWithFallback(options) {
   }
 }
 
+const KLINE_BULK_UPDATE_FIELDS = [
+  'coin_symbol',
+  'close_time',
+  'open_price',
+  'high_price',
+  'low_price',
+  'close_price',
+  'volume',
+  'quote_volume',
+  'trade_count',
+  'updatedAt',
+];
+
+async function persistKlineRows(CoinKlineModel, rows = []) {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  if (typeof CoinKlineModel?.bulkCreate === 'function' && CoinKlineModel.sequelize?.transaction) {
+    await CoinKlineModel.sequelize.transaction(async (transaction) => {
+      await CoinKlineModel.bulkCreate(rows, {
+        updateOnDuplicate: KLINE_BULK_UPDATE_FIELDS,
+        transaction,
+      });
+    });
+    return;
+  }
+  for (const payload of rows) {
+    await CoinKlineModel.upsert(payload);
+  }
+}
+
 async function syncCoinKlines({
   coin,
   klineMapping,
@@ -1402,13 +1452,14 @@ async function syncCoinKlines({
       fetchImpl,
     });
 
-    for (const payload of parsedRows) {
-      await CoinKlineModel.upsert({
+    await persistKlineRows(
+      CoinKlineModel,
+      parsedRows.map(payload => ({
         ...payload,
         coin_id: coin.id,
         coin_symbol: String(coin.symbol).toUpperCase(),
-      });
-    }
+      }))
+    );
 
     return {
       coinId: coin.id,
@@ -1453,9 +1504,7 @@ async function syncCoinKlines({
       market: fetched.market,
     }));
 
-  for (const payload of parsedRows) {
-    await CoinKlineModel.upsert(payload);
-  }
+  await persistKlineRows(CoinKlineModel, parsedRows);
 
   if (marketSyncCheck.market) {
     rememberKlineSync(marketSyncCheck.key, now);
