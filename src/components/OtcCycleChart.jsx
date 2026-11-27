@@ -7,7 +7,7 @@ import {
   createSeriesMarkers,
 } from 'lightweight-charts';
 import { Alert, Button, Segmented, Spin, Switch, Typography } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { AimOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons';
 import { fetchCoinKlines, fetchCoinMetrics, subscribeCoinKlineStream } from '../services/api';
 import {
   AUTO_LEFT_PAGE_THRESHOLD_BARS,
@@ -74,11 +74,13 @@ function OtcCycleChart({
   startDate,
   endDate,
   useLatestKlineWindow = false,
+  defaultInterval = DEFAULT_CHART_INTERVAL,
+  farSchellingPoint = null,
   embedded = false,
   height = 640,
 }) {
   const normalizedSymbol = String(symbol || '').toUpperCase();
-  const [interval, setInterval] = useState(DEFAULT_CHART_INTERVAL);
+  const [interval, setInterval] = useState(defaultInterval || DEFAULT_CHART_INTERVAL);
   // K 线与所属 symbol 一起保存：切币时立即作废，避免用上一个币的 market 判断数据源
   const [klineState, setKlineState] = useState({ symbol: normalizedSymbol, klines: EMPTY_KLINES });
   const [metrics, setMetrics] = useState([]);
@@ -94,6 +96,7 @@ function OtcCycleChart({
   const [hoverValueLabels, setHoverValueLabels] = useState(null);
   const [hoverAxisLabel, setHoverAxisLabel] = useState(null);
   const [annotationLabels, setAnnotationLabels] = useState([]);
+  const panelRootRef = useRef(null);
   const priceRootRef = useRef(null);
   const otcRootRef = useRef(null);
   const explosionRootRef = useRef(null);
@@ -363,8 +366,35 @@ function OtcCycleChart({
     [klines, metrics],
   );
   const visibleBars = getReviewVisibleBars(interval, model.rows.length);
-  const priceChartHeight = Math.max(430, Math.round((height - 86) * 0.66));
-  const indicatorChartHeight = Math.max(128, Math.round((height - 86) * 0.17));
+  const priceChartHeight = Math.max(300, Math.round((height - 86) * 0.64));
+  const indicatorChartHeight = Math.max(98, Math.round((height - 86) * 0.18));
+  const priceTopScaleMargin = useMemo(
+    () => Math.min(0.32, Math.max(0.22, 84 / priceChartHeight)),
+    [priceChartHeight],
+  );
+
+  const handleResetView = useCallback(() => {
+    resetVisibleRangeTracking();
+    const handles = chartHandlesRef.current;
+    if (!handles) return;
+    handles.charts.forEach((chart) => {
+      chart.priceScale?.('right')?.applyOptions?.({ autoScale: true });
+    });
+    applyAutomaticReviewRange(handles.charts, model.rows, visibleBars, model.metricEvents);
+    handles.updatePhaseLayer?.();
+    handles.updateAnnotationLayer?.();
+  }, [applyAutomaticReviewRange, model.metricEvents, model.rows, resetVisibleRangeTracking, visibleBars]);
+
+  const handleCenterChartInViewport = useCallback(() => {
+    const node = panelRootRef.current;
+    if (!node || typeof window === 'undefined') return;
+    const rect = node.getBoundingClientRect();
+    const isDashboard = window.location?.pathname === '/' || window.location?.pathname?.startsWith('/dashboard');
+    // 看板页顶栏支持收起，对齐时留 12px 呼吸边距；远期价值页常驻 64px 顶栏，留 74px
+    const safeTopOffset = isDashboard ? 12 : 74;
+    const nextScrollTop = Math.max(0, (window.scrollY || window.pageYOffset || 0) + rect.top - safeTopOffset);
+    window.scrollTo({ top: nextScrollTop, behavior: 'smooth' });
+  }, []);
   const hoverSnapSeconds = Math.max(60, Math.round(getMedianRowTimeGap(model.rows) * 1.5));
   const fallbackAnnotationLabels = useMemo(
     () => (showMetricEvents
@@ -381,9 +411,12 @@ function OtcCycleChart({
   // 这样实时K线持续推送也不会把三个图表销毁重建。
   chartContextRef.current = {
     hoverSnapSeconds,
+    indicatorChartHeight,
     loadOlderKlines,
     loading,
     model,
+    priceChartHeight,
+    priceTopScaleMargin,
     showMetricEvents,
     startDate,
     useLatestKlineWindow,
@@ -396,7 +429,10 @@ function OtcCycleChart({
       return undefined;
     }
 
-    const priceChart = createBaseChart(priceRootRef.current, priceChartHeight, false, true, { top: 0.22, bottom: 0.08 });
+    const priceChart = createBaseChart(priceRootRef.current, priceChartHeight, false, true, {
+      top: priceTopScaleMargin,
+      bottom: 0.08,
+    });
     const otcChart = createBaseChart(otcRootRef.current, indicatorChartHeight, false);
     const explosionChart = createBaseChart(explosionRootRef.current, indicatorChartHeight, true);
     const phaseLayer = phaseLayerRef.current;
@@ -659,9 +695,12 @@ function OtcCycleChart({
       const priceWidth = priceRootRef.current?.clientWidth || 800;
       const otcWidth = otcRootRef.current?.clientWidth || priceWidth;
       const explosionWidth = explosionRootRef.current?.clientWidth || priceWidth;
-      priceChart.applyOptions({ width: priceWidth, height: priceChartHeight });
-      otcChart.applyOptions({ width: otcWidth, height: indicatorChartHeight });
-      explosionChart.applyOptions({ width: explosionWidth, height: indicatorChartHeight });
+      priceChart.applyOptions({ width: priceWidth, height: context.priceChartHeight });
+      priceChart.priceScale?.('right')?.applyOptions?.({
+        scaleMargins: { top: context.priceTopScaleMargin, bottom: 0.08 },
+      });
+      otcChart.applyOptions({ width: otcWidth, height: context.indicatorChartHeight });
+      explosionChart.applyOptions({ width: explosionWidth, height: context.indicatorChartHeight });
       const manualRange = manualVisibleRangeRef.current;
       if (manualRange) {
         charts.forEach((chart) => {
@@ -698,6 +737,9 @@ function OtcCycleChart({
       explosionSeries,
       otcMarkers,
       otcSeries,
+      priceChart,
+      otcChart,
+      explosionChart,
       updateAnnotationLayer,
       updatePhaseLayer,
     };
@@ -726,7 +768,22 @@ function OtcCycleChart({
       setHoverValueLabels(null);
       setHoverAxisLabel(null);
     };
-  }, [applyAutomaticReviewRange, hasChartRows, indicatorChartHeight, priceChartHeight, updateHasMoreLeft]);
+    // 窗口高度变化由下方独立 useEffect 原地 applyOptions 同步，避免销毁重建三个图表实例
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyAutomaticReviewRange, hasChartRows, updateHasMoreLeft]);
+
+  useEffect(() => {
+    const handles = chartHandlesRef.current;
+    if (!handles) return;
+    handles.priceChart?.applyOptions?.({ height: priceChartHeight });
+    handles.priceChart?.priceScale?.('right')?.applyOptions?.({
+      scaleMargins: { top: priceTopScaleMargin, bottom: 0.08 },
+    });
+    handles.otcChart?.applyOptions?.({ height: indicatorChartHeight });
+    handles.explosionChart?.applyOptions?.({ height: indicatorChartHeight });
+    handles.updatePhaseLayer?.();
+    handles.updateAnnotationLayer?.();
+  }, [indicatorChartHeight, priceChartHeight, priceTopScaleMargin]);
 
   // 数据更新只走 setData / setMarkers，不重建图表实例
   useEffect(() => {
@@ -767,6 +824,17 @@ function OtcCycleChart({
         axisLabelVisible: true,
       }));
     }
+    const normalizedFarSchelling = Number(farSchellingPoint);
+    if (Number.isFinite(normalizedFarSchelling) && normalizedFarSchelling > 0) {
+      trackPriceLine(handles.candleSeries, handles.candleSeries.createPriceLine({
+        price: normalizedFarSchelling,
+        color: '#d9a441',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: `远期谢林 ${formatPrice(normalizedFarSchelling)}`,
+      }));
+    }
     if (model.latest?.otcIndex !== null && model.latest?.otcIndex !== undefined) {
       trackPriceLine(handles.otcSeries, handles.otcSeries.createPriceLine({
         price: model.latest.otcIndex,
@@ -800,7 +868,7 @@ function OtcCycleChart({
       if (chartHandlesRef.current !== handles) return;
       latestPriceLines.forEach(([series, line]) => series.removePriceLine?.(line));
     };
-  }, [applyAutomaticReviewRange, hasChartRows, indicatorChartHeight, model, priceChartHeight, showMetricEvents, visibleBars]);
+  }, [applyAutomaticReviewRange, farSchellingPoint, hasChartRows, indicatorChartHeight, model, priceChartHeight, showMetricEvents, visibleBars]);
 
   const latest = model.latest;
   const metricStatusText = showMetricEvents
@@ -808,7 +876,10 @@ function OtcCycleChart({
     : '指标时间点 关';
 
   return (
-    <section className={`otc-cycle-chart-panel${embedded ? ' otc-cycle-chart-panel--embedded' : ''}`}>
+    <section
+      ref={panelRootRef}
+      className={`otc-cycle-chart-panel${embedded ? ' otc-cycle-chart-panel--embedded' : ''}`}
+    >
       <div className="otc-cycle-chart-panel__header">
         <div>
           <div className="otc-cycle-chart-panel__eyebrow">TradingView Quant Kline</div>
@@ -840,6 +911,21 @@ function OtcCycleChart({
               aria-label="盘前盘后"
             />
           )}
+          <Button
+            size="small"
+            icon={<UndoOutlined />}
+            disabled={loading || klines.length === 0}
+            onClick={handleResetView}
+          >
+            重置视图
+          </Button>
+          <Button
+            size="small"
+            icon={<AimOutlined />}
+            onClick={handleCenterChartInViewport}
+          >
+            对齐全图
+          </Button>
           <Button
             size="small"
             loading={expandingLeft}

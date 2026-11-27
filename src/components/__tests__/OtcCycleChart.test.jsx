@@ -603,7 +603,7 @@ test('polls Yahoo Finance sources every 15 minutes without opening a kline strea
   jest.useFakeTimers();
   try {
     fetchCoinKlines.mockResolvedValue({
-      symbol: 'AXTI',
+      symbol: 'AAOI',
       interval: '4h',
       market: 'yahoo_finance',
       klines,
@@ -611,14 +611,14 @@ test('polls Yahoo Finance sources every 15 minutes without opening a kline strea
     fetchCoinMetrics.mockResolvedValue(metrics);
 
     await act(async () => {
-      render(<OtcCycleChart symbol="AXTI" />);
+      render(<OtcCycleChart symbol="AAOI" />);
       await Promise.resolve();
       await Promise.resolve();
     });
 
     await screen.findByText('量化 K 线');
     await waitFor(() => expect(fetchCoinKlines).toHaveBeenCalledTimes(1));
-    expect(fetchCoinKlines).toHaveBeenCalledWith('AXTI', expect.objectContaining({
+    expect(fetchCoinKlines).toHaveBeenCalledWith('AAOI', expect.objectContaining({
       interval: '4h',
       includePrePost: false,
     }));
@@ -631,7 +631,7 @@ test('polls Yahoo Finance sources every 15 minutes without opening a kline strea
     });
 
     await waitFor(() => expect(fetchCoinKlines).toHaveBeenCalledTimes(2));
-    expect(fetchCoinKlines).toHaveBeenLastCalledWith('AXTI', expect.objectContaining({
+    expect(fetchCoinKlines).toHaveBeenLastCalledWith('AAOI', expect.objectContaining({
       interval: '4h',
       refresh: true,
       includePrePost: false,
@@ -644,23 +644,23 @@ test('polls Yahoo Finance sources every 15 minutes without opening a kline strea
 
 test('lets Yahoo Finance sources opt into pre and post market klines', async () => {
   fetchCoinKlines.mockResolvedValue({
-    symbol: 'AXTI',
+    symbol: 'AAOI',
     interval: '4h',
     market: 'yahoo_finance',
     klines,
   });
   fetchCoinMetrics.mockResolvedValue(metrics);
 
-  render(<OtcCycleChart symbol="AXTI" />);
+  render(<OtcCycleChart symbol="AAOI" />);
 
   await screen.findByText('量化 K 线');
-  await waitFor(() => expect(fetchCoinKlines).toHaveBeenCalledWith('AXTI', expect.objectContaining({
+  await waitFor(() => expect(fetchCoinKlines).toHaveBeenCalledWith('AAOI', expect.objectContaining({
     includePrePost: false,
   })));
 
   fireEvent.click(screen.getByLabelText('盘前盘后'));
 
-  await waitFor(() => expect(fetchCoinKlines).toHaveBeenLastCalledWith('AXTI', expect.objectContaining({
+  await waitFor(() => expect(fetchCoinKlines).toHaveBeenLastCalledWith('AAOI', expect.objectContaining({
     interval: '4h',
     includePrePost: true,
     refresh: true,
@@ -1062,4 +1062,33 @@ test('builds BOLL lines after enough candles', () => {
   expect(model.boll.upper.length).toBe(6);
   expect(model.boll.middle.length).toBe(6);
   expect(model.boll.lower.length).toBe(6);
+});
+
+test('supports resetting view and aligning the whole chart into viewport', async () => {
+  const scrollToSpy = jest.spyOn(window, 'scrollTo').mockImplementation(() => {});
+  try {
+    fetchCoinKlines.mockResolvedValue({
+      symbol: 'BTC',
+      interval: '4h',
+      market: 'binance_usdm_perpetual',
+      klines,
+    });
+    fetchCoinMetrics.mockResolvedValue(metrics);
+
+    render(<OtcCycleChart symbol="BTC" height={580} />);
+
+    await screen.findByText('量化 K 线');
+    const resetBtn = await screen.findByRole('button', { name: /重置视图/ });
+    const alignBtn = screen.getByRole('button', { name: /对齐全图/ });
+
+    await waitFor(() => expect(resetBtn).not.toBeDisabled());
+    fireEvent.click(resetBtn);
+    fireEvent.click(alignBtn);
+
+    expect(scrollToSpy).toHaveBeenCalledWith(expect.objectContaining({
+      behavior: 'smooth',
+    }));
+  } finally {
+    scrollToSpy.mockRestore();
+  }
 });

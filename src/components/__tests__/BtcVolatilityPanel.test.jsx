@@ -38,3 +38,30 @@ test('defaults to daily RV/IV and can switch to annualized values', async () => 
   expect(screen.getByText((_, element) => element?.textContent === 'IV 37.44%')).toBeInTheDocument();
   expect(screen.getByText((_, element) => element?.textContent === '日化IV 1.96%')).toBeInTheDocument();
 });
+
+test('shows Binance IV fallback badge cleanly when Deribit is in maintenance', async () => {
+  fetchBtcVolatility.mockResolvedValue({
+    data: {
+      dailyRv: 0.03,
+      dailyIv: 0.025,
+      dvolAnnualizedPercent: 47.75,
+      atr: 1850,
+      isFallbackIv: true,
+      sources: {
+        rv: 'Binance USD-M BTCUSDT 1d klines',
+        iv: 'Binance Options ATM IV (2026-12-25 容灾回退)',
+      },
+      comparison: {
+        label: 'RV高于IV',
+        bias: 'rv_premium',
+        spread: -0.005,
+        ratio: 0.83,
+      },
+    },
+  });
+
+  render(<BtcVolatilityPanel />);
+
+  expect(await screen.findByText('币安IV容灾')).toBeInTheDocument();
+  expect(screen.queryByText('BTC RV/IV 加载失败')).not.toBeInTheDocument();
+});

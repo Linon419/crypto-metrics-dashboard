@@ -435,7 +435,10 @@ async function run() {
   assert.strictEqual(resolveYahooSymbol('CN_ROBOT'), '562500.SS');
   assert.strictEqual(getPreferredKlineMarket('VEGA'), DERIBIT_BTC_DVOL_MARKET);
   assert.strictEqual(getPreferredKlineMarket('SK_HYNIX'), null);
-  assert.strictEqual(getPreferredKlineMarket('AXTI'), YAHOO_FINANCE_MARKET);
+  assert.strictEqual(getPreferredKlineMarket('AXTI'), null);
+  assert.strictEqual(getPreferredKlineMarket('GOLD'), null);
+  assert.strictEqual(getPreferredKlineMarket('NASDAQ'), YAHOO_FINANCE_MARKET);
+  assert.strictEqual(getPreferredKlineMarket('AAOI'), YAHOO_FINANCE_MARKET);
   assert.strictEqual(getPreferredKlineMarket('BTC'), null);
   const yahooUrl = buildYahooFinanceChartUrl({ symbol: 'CRCL', interval: '1d', range: '1y' });
   assert.match(yahooUrl, /query1\.finance\.yahoo\.com\/v8\/finance\/chart\/CRCL/);
@@ -450,8 +453,8 @@ async function run() {
   });
   assert.match(yahooPrePostUrl, /includePrePost=true/);
 
-  const goldYahooUrl = buildYahooFinanceChartUrl({ symbol: 'GOLD', interval: '1d', range: '1y' });
-  assert.match(goldYahooUrl, /query1\.finance\.yahoo\.com\/v8\/finance\/chart\/XAU/);
+  const oilYahooUrl = buildYahooFinanceChartUrl({ symbol: 'OIL', interval: '1d', range: '1y' });
+  assert.match(oilYahooUrl, /query1\.finance\.yahoo\.com\/v8\/finance\/chart\/BZ%3DF/);
 
   assert.strictEqual(getPreferredKlineMarket('CN_HOG'), CHINA_FUTURES_SINA_MARKET);
   const hogMinuteUrl = buildChinaFuturesSinaUrl({ symbol: 'LH0', interval: '4h' });
@@ -575,7 +578,7 @@ async function run() {
   // Yahoo 正在形成的最后一根K线会带当前报价时间戳，需要对齐回周期，避免每次同步都新增脏行
   const yahooInProgressUpserted = [];
   await syncCoinKlines({
-    coin: { id: 16, symbol: 'GOLD' },
+    coin: { id: 16, symbol: 'OIL' },
     interval: '1d',
     limit: 10,
     fetchImpl: async () => ({
@@ -584,7 +587,7 @@ async function run() {
         chart: {
           result: [{
             meta: {
-              symbol: 'XAU',
+              symbol: 'BZ=F',
               regularMarketTime: Date.UTC(2026, 0, 3, 5, 55, 46) / 1000,
             },
             timestamp: [
@@ -688,7 +691,7 @@ async function run() {
   const stockUpserted = [];
   const stockFetchImpl = async (url) => {
     stockUrls.push(String(url));
-    if (!String(url).includes('/v8/finance/chart/AXTI')) {
+    if (!String(url).includes('/v8/finance/chart/AAOI')) {
       throw new Error(`Unexpected non-Yahoo stock URL: ${url}`);
     }
     return {
@@ -696,7 +699,7 @@ async function run() {
       json: async () => ({
         chart: {
           result: [{
-            meta: { symbol: 'AXTI' },
+            meta: { symbol: 'AAOI' },
             timestamp: [Date.UTC(2026, 0, 2) / 1000],
             indicators: {
               quote: [{
@@ -715,7 +718,7 @@ async function run() {
   };
 
   const stockResult = await syncCoinKlines({
-    coin: { id: 11, symbol: 'AXTI' },
+    coin: { id: 11, symbol: 'AAOI' },
     interval: '4h',
     limit: 1,
     fetchImpl: stockFetchImpl,
@@ -727,7 +730,7 @@ async function run() {
   });
 
   assert.strictEqual(stockResult.market, YAHOO_FINANCE_MARKET);
-  assert.strictEqual(stockResult.tradingSymbol, 'AXTI');
+  assert.strictEqual(stockResult.tradingSymbol, 'AAOI');
   assert.strictEqual(stockUrls.length, 1);
   assert.strictEqual(stockUpserted[0].market, YAHOO_FINANCE_MARKET);
   assert.strictEqual(stockUpserted[0].close_price, 2.2);
@@ -792,7 +795,7 @@ async function run() {
       json: async () => ({
         chart: {
           result: [{
-            meta: { symbol: 'AXTI' },
+            meta: { symbol: 'AAOI' },
             timestamp: [Date.UTC(2026, 0, 3) / 1000],
             indicators: {
               quote: [{
@@ -813,7 +816,7 @@ async function run() {
   const syncAt = Date.UTC(2026, 0, 3, 0, 0, 0);
 
   const firstThrottledSync = await syncCoinKlines({
-    coin: { id: 12, symbol: 'AXTI' },
+    coin: { id: 12, symbol: 'AAOI' },
     interval: '4h',
     limit: 1,
     fetchImpl: throttledFetchImpl,
@@ -822,7 +825,7 @@ async function run() {
     now: syncAt,
   });
   const secondThrottledSync = await syncCoinKlines({
-    coin: { id: 12, symbol: 'AXTI' },
+    coin: { id: 12, symbol: 'AAOI' },
     interval: '4h',
     limit: 1,
     fetchImpl: throttledFetchImpl,
@@ -831,7 +834,7 @@ async function run() {
     now: syncAt + 60 * 1000,
   });
   const forcedThrottledSync = await syncCoinKlines({
-    coin: { id: 12, symbol: 'AXTI' },
+    coin: { id: 12, symbol: 'AAOI' },
     interval: '4h',
     limit: 1,
     fetchImpl: throttledFetchImpl,
@@ -907,7 +910,7 @@ async function run() {
   const fakeCoins = [
     { id: 21, symbol: 'BTC', name: 'Bitcoin' },
     { id: 22, symbol: 'ETH', name: 'Ethereum' },
-    { id: 23, symbol: 'AXTI', name: 'AXTI' },
+    { id: 23, symbol: 'AAOI', name: 'AAOI' },
     { id: 24, symbol: 'EMPTY', name: 'Empty' },
     { id: 25, symbol: 'NOKLINE', name: 'No Kline' },
     { id: 26, symbol: 'STALE', name: 'Stale' },
@@ -1043,11 +1046,11 @@ async function run() {
     earliestKlineTime: Date.UTC(2026, 4, 1),
   });
   assert.strictEqual(klineFindOneWhereByCoinId.get(21).trading_symbol, 'BTCUSDT');
-  assert.strictEqual(backfillPlan.items[1].coinSymbol, 'AXTI');
+  assert.strictEqual(backfillPlan.items[1].coinSymbol, 'AAOI');
   assert.strictEqual(backfillPlan.items[1].market, YAHOO_FINANCE_MARKET);
   assert.strictEqual(backfillPlan.items[1].startTime, Date.UTC(2026, 0, 1, 8));
   assert.strictEqual(backfillPlan.items[1].endTime, Date.UTC(2026, 0, 2) - 1);
-  assert.strictEqual(klineFindOneWhereByCoinId.get(23).trading_symbol, 'AXTI');
+  assert.strictEqual(klineFindOneWhereByCoinId.get(23).trading_symbol, 'AAOI');
   assert.strictEqual(backfillPlan.items[2].coinSymbol, 'NOKLINE');
   assert.strictEqual(backfillPlan.items[2].startTime, Date.UTC(2026, 0, 1));
   assert.strictEqual(backfillPlan.items[2].endTime, Date.UTC(2026, 0, 5, 4) - 1);
@@ -1089,7 +1092,7 @@ async function run() {
     },
   });
   assert.strictEqual(yahooPrePostRefreshPlan.items.length, 1);
-  assert.strictEqual(yahooPrePostRefreshPlan.items[0].coinSymbol, 'AXTI');
+  assert.strictEqual(yahooPrePostRefreshPlan.items[0].coinSymbol, 'AAOI');
   assert.strictEqual(yahooPrePostRefreshPlan.items[0].market, YAHOO_FINANCE_MARKET);
   assert.strictEqual(yahooPrePostRefreshPlan.items[0].startTime, Date.UTC(2026, 0, 1, 8));
   assert.strictEqual(yahooPrePostRefreshPlan.items[0].endTime, Date.UTC(2026, 0, 5, 12) - 1);

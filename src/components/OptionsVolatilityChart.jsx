@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactECharts from 'echarts-for-react';
-import { Alert, Button, Spin, Typography } from 'antd';
+import { Alert, Button, Spin, Tag, Tooltip, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { fetchBtcVolatilityHistory } from '../services/api';
 
@@ -119,6 +119,11 @@ function OptionsVolatilityChart() {
           </div>
           <span>最新 DVOL <strong>{latest ? `${latest.close.toFixed(2)}%` : 'n/a'}</strong></span>
           <span>样本 <strong>{candles.length}</strong></span>
+          {history?.isFallback && (
+            <Tooltip title={`${history.source || '容灾数据源'}${history.fallbackReason ? `（${history.fallbackReason}）` : ''}`}>
+              <Tag color="gold">容灾回退</Tag>
+            </Tooltip>
+          )}
           <Button size="small" icon={<ReloadOutlined />} loading={loading} onClick={() => loadHistory({ refresh: true })}>刷新</Button>
         </div>
       </div>

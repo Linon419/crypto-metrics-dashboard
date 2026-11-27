@@ -35,6 +35,7 @@ import {
   fetchDataByDate,
   fetchAvailableDataDates,
   fetchKlineBackfillStatus,
+  fetchLongTermOverview,
   startKlineBackfill,
 } from '../services/api'; // Keep this
 import { logout } from '../redux/slices/authSlice';
@@ -162,6 +163,7 @@ function Dashboard() {
   const [viewMode, setViewMode] = useState('all'); // 'all', 'favorites', 'popular', 'long', 'short'
   const [liquidityData, setLiquidityData] = useState(null);
   const [optionTuningData, setOptionTuningData] = useState(null);
+  const [longTermSummary, setLongTermSummary] = useState(null);
   const [passwordModalVisible, setPasswordModalVisible] = useState(false);
   const [profileModalVisible, setProfileModalVisible] = useState(false);
   const [debugModalVisible, setDebugModalVisible] = useState(false);
@@ -286,6 +288,13 @@ function Dashboard() {
         setError(null);
         setApiStatus({ ok: true, message: '数据加载成功，API连接正常' });
         refreshAvailableDates();
+        if (typeof fetchLongTermOverview === 'function') {
+          fetchLongTermOverview({ sync: false })
+            .then(lt => {
+              if (lt?.summary) setLongTermSummary(lt.summary);
+            })
+            .catch(() => {});
+        }
       } else {
         // Handle case where result or result.coins is not as expected
         console.warn("loadData: fetchLatestMetrics did not return expected data structure.", result);
@@ -1004,6 +1013,20 @@ function Dashboard() {
                 {metric.label} <strong>{metric.value}</strong>
               </span>
             ))}
+            <Tooltip title="长期持有（>1年）远期价值板块：改善爆破点 + 触碰远期谢林点双条件监控（点击进入）">
+              <button
+                type="button"
+                className={`dashboard-overview-pill dashboard-overview-pill--link${longTermSummary?.bothMetCount > 0 ? ' is-ready' : ''}`}
+                onClick={() => navigate('/long-term')}
+              >
+                远期价值布局{' '}
+                <strong>
+                  {longTermSummary
+                    ? `${longTermSummary.bothMetCount || 0}/${longTermSummary.total || 0}`
+                    : '查看'}
+                </strong>
+              </button>
+            </Tooltip>
           </div>
           <OptionTuningPanel optionTuning={optionTuningData} />
           <BtcVolatilityPanel />
@@ -1164,7 +1187,7 @@ function Dashboard() {
             />
 
             {selectedCoin && getSelectedCoinData() ? (
-              <div ref={selectedCoinDetailRef}>
+              <div ref={selectedCoinDetailRef} className="dashboard-detail-anchor">
                 {/* key 保证换币时整块重新挂载，不会把上一枚币的历史曲线留在图上 */}
                 <CoinDetailChart
                   key={selectedCoin}

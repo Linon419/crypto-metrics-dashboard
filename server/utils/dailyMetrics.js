@@ -6,10 +6,20 @@
  */
 
 const db = require('../models');
-const { Coin, DailyMetric, LiquidityOverview, OptionTuning, TrendingCoin, sequelize } = db;
+const {
+  AppSetting,
+  Coin,
+  DailyMetric,
+  LiquidityOverview,
+  LongTermValueTarget,
+  OptionTuning,
+  TrendingCoin,
+  sequelize,
+} = db;
 const { Op } = require('sequelize');
 const { parseFlexibleDateTime, parseWallClockInOffset, validateTimePrecision } = require('./timeParser');
 const { evaluateStrategySignal } = require('./strategySignals');
+const { upsertLongTermTargetsFromParsedData } = require('./longTermValue');
 
 // --- 辅助函数：计算百分比变化 ---
 function calculateChangePercent(current, previous) {
@@ -230,11 +240,12 @@ async function storeProcessedData(data, clientTimezoneOffsetMinutes = null) {
   console.log('======== [STORE_DATA] STARTING DATA STORAGE ========');
   // console.log('[STORE_DATA] Received data:', JSON.stringify(data, null, 2));
 
-  const { date, coins = [], liquidity, trendingCoins = [], optionTuning } = data;
+  const { date, coins = [], liquidity, trendingCoins = [], optionTuning, longTermValue } = data;
   const storageResult = {
     coins: [],
     liquidityUpdated: false,
     optionTuningUpdated: false,
+    longTermTargetsUpdated: 0,
     trendingCoins: [],
   };
   const transaction = await sequelize.transaction(); // 使用事务
@@ -374,6 +385,16 @@ async function storeProcessedData(data, clientTimezoneOffsetMinutes = null) {
       }
 
       storageResult.optionTuningUpdated = true;
+    }
+
+    if (longTermValue && LongTermValueTarget) {
+      const longTermRes = await upsertLongTermTargetsFromParsedData({
+        longTermValue,
+        sourceDate: timeInfo.date,
+        models: { LongTermValueTarget, Coin, AppSetting },
+        transaction,
+      });
+      storageResult.longTermTargetsUpdated = longTermRes.updatedCount;
     }
 
     if (Array.isArray(trendingCoins) && trendingCoins.length > 0) {

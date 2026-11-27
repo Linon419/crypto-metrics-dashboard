@@ -59,10 +59,33 @@ async function run() {
   });
 
   assert.deepStrictEqual(getDefaultKlineMappingForSymbol('GOLD'), {
-    market: 'yahoo_finance',
-    trading_symbol: 'XAU',
+    market: 'binance_usdm_perpetual',
+    trading_symbol: 'XAUUSDT',
     enabled: true,
     notes: '默认映射',
+  });
+
+  assert.deepStrictEqual(getDefaultKlineMappingForSymbol('XAG'), {
+    market: 'binance_usdm_perpetual',
+    trading_symbol: 'XAGUSDT',
+    enabled: true,
+    notes: '默认映射',
+  });
+
+  assert.deepStrictEqual(getDefaultKlineMappingForSymbol('NASDAQ'), {
+    market: 'yahoo_finance',
+    trading_symbol: '^IXIC',
+    enabled: true,
+    notes: '默认映射',
+  });
+
+  ['AXTI', 'MU', 'HOOD', 'TSM'].forEach(sym => {
+    assert.deepStrictEqual(getDefaultKlineMappingForSymbol(sym), {
+      market: 'binance_usdm_perpetual',
+      trading_symbol: `${sym}USDT`,
+      enabled: true,
+      notes: '默认映射',
+    });
   });
 
   assert.deepStrictEqual(getDefaultKlineMappingForSymbol('OIL'), {
@@ -110,8 +133,8 @@ async function run() {
     { symbol: 'GOLD' },
     legacyGoldDefault
   ), {
-    market: 'yahoo_finance',
-    trading_symbol: 'XAU',
+    market: 'binance_usdm_perpetual',
+    trading_symbol: 'XAUUSDT',
     enabled: true,
     notes: '默认映射',
   });
@@ -119,8 +142,8 @@ async function run() {
     { symbol: 'GOLD' },
     legacyGoldDefault
   ), {
-    market: 'yahoo_finance',
-    trading_symbol: 'XAU',
+    market: 'binance_usdm_perpetual',
+    trading_symbol: 'XAUUSDT',
     enabled: true,
     notes: '默认映射',
   });
@@ -213,8 +236,8 @@ async function run() {
     {
       coin_id: 3,
       coin_symbol: 'AXTI',
-      market: 'yahoo_finance',
-      trading_symbol: 'AXTI',
+      market: 'binance_usdm_perpetual',
+      trading_symbol: 'AXTIUSDT',
       enabled: true,
       notes: '默认映射',
     },

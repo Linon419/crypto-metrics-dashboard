@@ -176,6 +176,121 @@ async function run() {
   assert.strictEqual(ticker.greeks.delta, 0.48);
   assert.strictEqual(ticker.markIv, 63.1);
 
+  // Ticker stale cache 回退：Deribit 临时 503 时保留上一轮有效 Greeks
+  const staleTicker = await getBtcOptionTicker({
+    instrumentName: 'BTC-26JUN26-65000-C',
+    forceRefresh: true,
+    fetchImpl: async () => jsonResponse({ jsonrpc: '2.0', error: { message: 'system_maintenance', code: 11051 } }, false, 503),
+    now: Date.UTC(2026, 5, 8, 12, 5),
+  });
+  assert.strictEqual(staleTicker.isStale, true);
+  assert.strictEqual(staleTicker.markIv, 63.1);
+
+  // 冷启动 Deribit 503 时自动切换至 Binance Options 期权链与 BTC 本位计价换算
+  __testUtils.clearCaches();
+  let binanceEapiHits = 0;
+  let deribitTickerHits = 0;
+  const coldFallbackFetch = async (requestUrl) => {
+    const u = String(requestUrl);
+    if (u.includes('deribit.com')) {
+      if (u.includes('public/ticker')) deribitTickerHits += 1;
+      return jsonResponse({ jsonrpc: '2.0', error: { message: 'system_maintenance', code: 11051 } }, false, 503);
+    }
+    if (u.includes('eapi.binance.com/eapi/v1/')) {
+      binanceEapiHits += 1;
+    }
+    if (u.includes('eapi.binance.com/eapi/v1/index')) {
+      return jsonResponse({ indexPrice: '60000', time: Date.UTC(2026, 5, 8, 12) });
+    }
+    if (u.includes('eapi.binance.com/eapi/v1/mark')) {
+      return jsonResponse([
+        {
+          symbol: 'BTC-260626-60000-C',
+          markPrice: '1500',
+          markIV: '0.52',
+          bidIV: '0.51',
+          askIV: '0.53',
+          delta: '0.51',
+          gamma: '0.0001',
+          theta: '-45',
+          vega: '22',
+          riskFreeInterest: '0.04',
+        },
+        {
+          symbol: 'BTC-260626-60000-P',
+          markPrice: '1440',
+          markIV: '0.52',
+          bidIV: '0.51',
+          askIV: '0.53',
+          delta: '-0.49',
+          gamma: '0.0001',
+          theta: '-43',
+          vega: '22',
+          riskFreeInterest: '0.04',
+        },
+      ]);
+    }
+    if (u.includes('eapi.binance.com/eapi/v1/ticker')) {
+      return jsonResponse([
+        { symbol: 'BTC-260626-60000-C', bidPrice: '1480', askPrice: '1520', volume: '12', amount: '18000' },
+        { symbol: 'BTC-260626-60000-P', bidPrice: '1420', askPrice: '1460', volume: '10', amount: '14400' },
+      ]);
+    }
+    throw new Error(`Unexpected URL in cold fallback test: ${u}`);
+  };
+
+  const fbChain = await getBtcOptionChain({
+    fetchImpl: coldFallbackFetch,
+    forceRefresh: true,
+    now: Date.UTC(2026, 5, 8, 12),
+  });
+  assert.strictEqual(fbChain.isFallback, true);
+  assert.strictEqual(fbChain.underlyingPrice, 60000);
+  assert.strictEqual(fbChain.options.length, 2);
+  // 1500 USDT / 60000 = 0.025 BTC，0.52 -> 52%
+  const callOpt = fbChain.options.find(o => o.optionType === 'call');
+  assert.strictEqual(callOpt.markPrice, 0.025);
+  assert.strictEqual(callOpt.markIv, 52);
+
+  const fbTicker = await getBtcOptionTicker({
+    instrumentName: 'BTC-260626-60000-C',
+    fetchImpl: coldFallbackFetch,
+    forceRefresh: true,
+    now: Date.UTC(2026, 5, 8, 12),
+  });
+  assert.strictEqual(fbTicker.isFallback, true);
+  assert.strictEqual(fbTicker.markPrice, 0.025);
+  assert.strictEqual(fbTicker.greeks.delta, 0.51);
+  // 同一时间戳内 getChain(forceRefresh=true) + 多腿并发 getBtcOptionTicker(forceRefresh=true) 共享单轮 3 次 eapi 请求，不产生请求风暴
+  const [fbTicker2, fbTicker3] = await Promise.all([
+    getBtcOptionTicker({
+      instrumentName: 'BTC-260626-60000-P',
+      fetchImpl: coldFallbackFetch,
+      forceRefresh: true,
+      now: Date.UTC(2026, 5, 8, 12) + 500,
+    }),
+    getBtcOptionTicker({
+      instrumentName: 'BTC-260626-60000-C',
+      fetchImpl: coldFallbackFetch,
+      forceRefresh: true,
+      now: Date.UTC(2026, 5, 8, 12) + 500,
+    }),
+  ]);
+  assert.strictEqual(fbTicker2.greeks.delta, -0.49);
+  assert.strictEqual(fbTicker3.greeks.delta, 0.51);
+  assert.strictEqual(binanceEapiHits, 3);
+
+  // 未命中的币安格式合约直接报错，绝不向 Deribit public/ticker 穿透请求
+  await assert.rejects(
+    () => getBtcOptionTicker({
+      instrumentName: 'BTC-260626-99999-C',
+      fetchImpl: coldFallbackFetch,
+      now: Date.UTC(2026, 5, 8, 12) + 500,
+    }),
+    /Binance option instrument not found/
+  );
+  assert.strictEqual(deribitTickerHits, 0);
+
   console.log('deribitOptions.test.js passed');
 }
 

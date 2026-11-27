@@ -7,6 +7,10 @@ const {
   renderPromptTemplate,
 } = require('../utils/openaiPromptSettings');
 const { resolveOpenAIModelSettings } = require('../utils/openaiModelSettings');
+const {
+  extractAndStripLongTermSection,
+  reconcileParsedLongTermSection,
+} = require('../utils/longTermValue');
 
 // 按实际生效配置复用客户端；Admin 配置更新后会自动创建新客户端。
 let openaiClientCache = null;
@@ -155,11 +159,12 @@ ${processedText}
 
 ## 核心解析规则
 
-### 0. 忽略噪音板块
+### 0. 忽略噪音板块（注意与“远期价值板块”严格区分）
 
 - 输入中出现“今日潜力观察”时，从该行开始，到“昨日复盘”或下一个明确主板块标题为止，整段内容一律忽略
 - “今日潜力观察”板块里的币种、谢林兜底区、价格点位都不写入 coins、dailyReminder、optionTuning 或任何输出字段
 - 示例：\`今日潜力观察 日内大盘不稳时不必操作\\nAgt 谢林兜底区0.0263\\nHood谢林兜底区 105.2\\n昨日复盘\` 中，AGT、HOOD 和对应谢林兜底区全部忽略
+- **例外白名单（严禁忽略）**：当出现“◎◎◎◎全新远期价值板块◎◎◎◎”或“长期持有（超过一年）价值潜力观察”或“XX 远期谢林点 N”时，它属于【远期价值板块】，**绝对不能当作“今日潜力观察”忽略**，也**绝对不能写入常规 coins 数组**，必须按下方第 6 节规则解析到独立的 \`longTermValue\` 字段。
 
 ### 1. 时间格式解析与输出
 
@@ -220,18 +225,23 @@ ${processedText}
 
 | 原始名称 | 标准符号 |
 |----------|----------|
-| 标准币种 | 大写（BTC, ETH, SOL） |
-| 美股纳指OTC | NASDAQ |
+| 标准币种 | 大写（BTC, ETH, SOL, ZEC, HYPE） |
+| 美股纳指OTC / 纳斯达克指数 / 纳指 | NASDAQ |
 | 币市流动性 | LIQUIDITY |
 | 期权波动率/比特币Vega交易 | VEGA |
 | Trump / $Trump | TRUMP |
-| 黄金OTC | GOLD |
+| 黄金OTC / 黄金 | GOLD |
 | 白银 / Xag / XAG / Silver / SILVER | XAG |
+| 中国地产 | CN_ESTATE |
+| 美国地产 | US_ESTATE |
 | 地产/水泥 | ESTATE |
 | 布伦特原油 | OIL |
-| 美股个股 | 保持原样大写（HOOD, COIN, CIRCLE, TSLA, NVDA, AAPL, GOOG等） |
+| 美股个股 | 保持原样大写（HOOD, COIN, CIRCLE, TSLA, NVDA, AAPL, GOOG, AXTI, MU, TSM等） |
 | 国内人工智能ETF | CN_AI_ETF |
 | 国内机器人ETF | CN_ROBOT |
+| 国内PCB | CN_PCB |
+| 国内MLCC | CN_MLCC |
+| 国内半导体 | CN_SEMICONDUCTOR |
 | A股指数 | CN_INDEX |
 | 国内生猪 / 生猪 / 猪肉CPI / 消费CPI生猪 | CN_HOG |
 | 海力士 / SK 海力士 / SK海力士 / SK Hynix / HYNIX / SK_HYNIX | SK_HYNIX |
@@ -266,6 +276,16 @@ ${processedText}
 
 ---
 
+### 6. 全新远期价值板块识别
+
+当输入出现“◎◎◎◎全新远期价值板块◎◎◎◎”“长期持有（超过一年）价值潜力观察”或“标的 远期谢林点 数值”时，输出独立的 \`longTermValue\` 对象：
+- 将每一条远期谢林点解析进 \`longTermValue.items\` 数组：\`{ "symbol": "GOLD", "label": "黄金", "farSchellingPoint": 2910 }\`
+- \`symbol\` 严格遵循上方第 3 节符号标准化（如 \`黄金 -> GOLD\`、\`白银 -> XAG\`、\`纳斯达克指数 -> NASDAQ\`、\`Btc -> BTC\`、\`Eth -> ETH\`、\`Zec -> ZEC\`、\`Hype -> HYPE\`、\`Axti -> AXTI\`、\`Mu -> MU\`、\`Hood -> HOOD\`、\`TSM -> TSM\`）
+- **严禁**将远期价值板块中的标的写入 \`coins\` 数组（除非输入其他段落单独给出了该标的当日的 \`场外指数\` / \`爆破指数\`）
+- 没有远期价值板块时，\`longTermValue\` 返回 \`null\`
+
+---
+
 ## 输出格式（JSON Schema）
 
 {
@@ -295,6 +315,16 @@ ${processedText}
     "strategy": "gamma_squeeze",
     "rawText": "期权调参原文"
   },
+  "longTermValue": {
+    "items": [
+      {
+        "symbol": "GOLD",
+        "label": "黄金",
+        "farSchellingPoint": 2910
+      }
+    ],
+    "rawText": "远期价值板块原文"
+  },
   "dailyReminder": "..."
 }
 
@@ -315,6 +345,9 @@ ${processedText}
 - optionTuning.vegaTarget: "positive"
 - optionTuning.strategy: "iron_condor" | "gamma_squeeze" | 其他小写 snake_case 策略名
 - optionTuning.rawText: 期权调参原文
+- longTermValue: 远期价值板块；无该板块时返回null
+- longTermValue.items: 远期谢林点数组，每项含 symbol、label、farSchellingPoint（数值）
+- longTermValue.rawText: 远期价值板块原文
 - dailyReminder: 每日提醒原文
 
 ---
@@ -383,8 +416,42 @@ async function processRawData(rawText, { model: modelOverride = null } = {}) {
 
     // 预处理日期 - 在发送到AI前先修复常见格式问题
     const processedText = preprocessDateFormat(rawText);
+    const { strippedText, extractedSection } = extractAndStripLongTermSection(processedText);
 
-    const { prompt, systemPrompt, source: promptSource } = await resolvePromptConfig(processedText);
+    // 若用户只提交了“全新远期价值板块”而没有任何常规场外指标/流动性/期权调参，直接确定性秒级返回，免调外部大模型且百分百精准
+    const hasRemainingBody = strippedText
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean)
+      // 排除第一行纯日期行
+      .filter((line, idx) => !(idx === 0 && /^(\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?)/.test(line)))
+      .length > 0;
+
+    if (extractedSection && !hasRemainingBody) {
+      const currentYear = new Date().getFullYear();
+      const resolvedDate = validateAndFixDate('', rawText, currentYear);
+      console.log('[OPENAI_SERVICE] 纯远期价值板块输入，采用确定性解析快速返回:', resolvedDate);
+      return reconcileParsedLongTermSection({
+        date: resolvedDate,
+        coins: [],
+        liquidity: null,
+        optionTuning: null,
+        longTermValue: extractedSection,
+        dailyReminder: null,
+      }, rawText);
+    }
+
+    const savedPromptCheck = await getOpenAIPromptSettings();
+    const customTemplateLacksLongTerm = Boolean(
+      savedPromptCheck?.userPromptTemplate
+      && !savedPromptCheck.userPromptTemplate.includes('longTermValue')
+    );
+    // 如果数据库存有旧版自定义 Prompt（未声明 longTermValue），先把远期板块剥离再喂给 AI，彻底防止旧 Prompt 把它当普通币塞进 coins[]
+    const textForAI = (extractedSection && customTemplateLacksLongTerm)
+      ? strippedText
+      : processedText;
+
+    const { prompt, systemPrompt, source: promptSource } = await resolvePromptConfig(textForAI);
     const modelSettings = await resolveOpenAIModelSettings();
 
     console.log('============ API请求开始 ============');
@@ -481,6 +548,7 @@ async function processRawData(rawText, { model: modelOverride = null } = {}) {
       }
       
       filterMomentumIndicatorsByRawText(parsedData, rawText);
+      reconcileParsedLongTermSection(parsedData, rawText);
 
       // 验证币种数据
       console.log('币种数组存在:', !!parsedData.coins);

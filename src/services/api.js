@@ -7,6 +7,7 @@ import { api, dataCache, callApiWithRetry } from './apiClient';
 export * from './klineApi';
 export * from './optionsApi';
 export * from './adminApi';
+export * from './longTermApi';
 
 function parseMomentumIndicators(value) {
   if (Array.isArray(value)) {
@@ -149,6 +150,8 @@ export const submitRawData = async (rawData) => {
       dataCache.coinDetails.clear();
       dataCache.allDatabaseData = null; // 如果导出数据也依赖于此，也清除
       dataCache.lastDatabaseFetchTime = 0;
+      dataCache.longTermOverview = null;
+      dataCache.lastLongTermOverviewFetchTime = 0;
       try {
         // 尝试在后台静默刷新数据，不阻塞提交成功的用户体验
         fetchLatestMetrics(true).catch(refreshError => {

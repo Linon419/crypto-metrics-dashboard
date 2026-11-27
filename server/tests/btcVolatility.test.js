@@ -207,6 +207,107 @@ async function run() {
     close: 44,
   });
 
+  // Deribit 503 system_maintenance 容灾回退：自动切换 Binance Options 30d ATM IV + 本地历史 K 线
+  const maintenanceFetchImpl = async (url) => {
+    const u = String(url);
+    if (u.includes('deribit.com')) {
+      return {
+        ok: false,
+        status: 503,
+        text: async () => '{"jsonrpc":"2.0","error":{"message":"system_maintenance","code":11051}}',
+      };
+    }
+    if (u.includes('fapi.binance.com/fapi/v1/klines')) {
+      return {
+        ok: true,
+        json: async () => binanceRows,
+      };
+    }
+    if (u.includes('eapi.binance.com/eapi/v1/index')) {
+      return {
+        ok: true,
+        json: async () => ({ indexPrice: '114', time: Date.UTC(2026, 0, 15, 12) }),
+      };
+    }
+    if (u.includes('eapi.binance.com/eapi/v1/mark')) {
+      return {
+        ok: true,
+        json: async () => ([
+          { symbol: 'BTC-260214-110-C', markIV: '0.48' },
+          { symbol: 'BTC-260214-110-P', markIV: '0.48' },
+          { symbol: 'BTC-260214-115-C', markIV: '0.50' },
+          { symbol: 'BTC-260214-115-P', markIV: '0.50' },
+        ]),
+      };
+    }
+    throw new Error(`Unexpected URL in maintenance test: ${u}`);
+  };
+
+  const fallbackSnapshot = await buildBtcVolatilitySnapshot({
+    fetchImpl: maintenanceFetchImpl,
+    now: Date.UTC(2026, 0, 15, 12),
+  });
+  assert.strictEqual(fallbackSnapshot.isFallbackIv, true);
+  assert.strictEqual(fallbackSnapshot.dvolAnnualizedPercent, 49);
+  assert.match(fallbackSnapshot.sources.iv, /Binance Options ATM IV/);
+
+  // 路由级容灾回退测试（含 /btc/history 从本地 CoinKline 按 DESC 取最新行再升序聚合、追加实时点）
+  const express = require('express');
+  const { createVolatilityRouter } = require('../routes/volatility');
+  let capturedOrder = null;
+  const volApp = express();
+  volApp.use('/api/volatility', createVolatilityRouter({
+    nowProvider: () => Date.UTC(2026, 0, 15, 12),
+    fetchImpl: maintenanceFetchImpl,
+    models: {
+      CoinKline: {
+        async findAll(options) {
+          capturedOrder = options.order;
+          // 模拟数据库按 open_time DESC 返回最新在前
+          return [
+            {
+              open_time: new Date(Date.UTC(2026, 0, 15, 11)),
+              open_price: 47,
+              high_price: 49,
+              low_price: 46,
+              close_price: 48,
+            },
+            {
+              open_time: new Date(Date.UTC(2026, 0, 15, 10)),
+              open_price: 46,
+              high_price: 48,
+              low_price: 45,
+              close_price: 47,
+            },
+          ];
+        },
+      },
+    },
+  }));
+  const volServer = volApp.listen(0);
+  const volBaseUrl = `http://127.0.0.1:${volServer.address().port}`;
+  try {
+    const snapRes = await fetch(`${volBaseUrl}/api/volatility/btc?refresh=1`);
+    const snapJson = await snapRes.json();
+    assert.strictEqual(snapRes.status, 200);
+    assert.strictEqual(snapJson.success, true);
+    assert.strictEqual(snapJson.data.isFallbackIv, true);
+    assert.strictEqual(snapJson.data.dvolAnnualizedPercent, 49);
+
+    const histRes = await fetch(`${volBaseUrl}/api/volatility/btc/history?lookbackHours=24&resolution=3600&refresh=1`);
+    const histJson = await histRes.json();
+    assert.strictEqual(histRes.status, 200);
+    assert.strictEqual(histJson.success, true);
+    assert.deepStrictEqual(capturedOrder, [['open_time', 'DESC']]);
+    assert.strictEqual(histJson.data.isFallback, true);
+    assert.strictEqual(histJson.data.candles.length, 3);
+    assert.strictEqual(histJson.data.candles[0].close, 47);
+    assert.strictEqual(histJson.data.candles[1].close, 48);
+    assert.strictEqual(histJson.data.candles[2].close, 49);
+  } finally {
+    volServer.close();
+  }
+
   console.log('btcVolatility.test.js passed');
 }
 

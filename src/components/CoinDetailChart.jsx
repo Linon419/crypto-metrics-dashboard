@@ -61,6 +61,9 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
   const [chartMode, setChartMode] = useState('both'); // 'blast', 'otc', 'both'
   const [chartVersion, setChartVersion] = useState('new'); // 'new', 'legacy'
   const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
+  const [viewportHeight, setViewportHeight] = useState(() => (
+    typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 860
+  ));
   const chartRef = useRef(null);
   // 记录当前 metrics 属于哪枚币，避免把新币的值写进上一枚币的序列
   const metricsSymbolRef = useRef(null);
@@ -126,15 +129,24 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
     );
   }, [isMobile]);
 
-  // 监听窗口大小变化
+  // 监听窗口大小变化，动态适配笔记本/外接屏高度，确保整张量化三联图一屏能完整放下
   useEffect(() => {
     const handleResize = () => {
       setIsMobile(window.innerWidth <= 768);
+      if (window.innerHeight) {
+        setViewportHeight(window.innerHeight);
+      }
     };
 
     window.addEventListener('resize', handleResize);
     return () => window.removeEventListener('resize', handleResize);
   }, []);
+
+  const adaptiveCycleChartHeight = useMemo(() => {
+    if (isMobile) return 520;
+    // 预留顶栏/摘要栏/边距，使标题工具栏 + 主K线 + 场外 + 爆破三联图在 750px 笔记本屏也能一屏看全
+    return Math.max(540, Math.min(760, Math.round(viewportHeight - 170)));
+  }, [isMobile, viewportHeight]);
   
   // 重置图表缩放
   const handleReset = () => {
@@ -798,7 +810,7 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
               endDate={effectiveEndDateStr}
               useLatestKlineWindow={useLatestKlineWindow && !customDateRange && timeRange === '1M'}
               embedded
-              height={isMobile ? 560 : 780}
+              height={adaptiveCycleChartHeight}
             />
           ) : (
             <>

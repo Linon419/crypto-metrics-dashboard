@@ -31,9 +31,10 @@ const APP_THEME = {
   },
 };
 
-// 期权页带 Plotly / ECharts，管理页只有管理员用：按需加载，不拖慢看板首屏
+// 期权页带 Plotly / ECharts，远期价值页与管理页按需加载，不拖慢看板首屏
 const DataInputForm = lazy(() => import('./components/DataInputForm'));
 const OptionsPage = lazy(() => import('./components/OptionsPage'));
+const LongTermValuePage = lazy(() => import('./components/LongTermValuePage'));
 const AdminSettings = lazy(() => import('./components/AdminSettings'));
 
 // 导航组件，只在用户已登录时显示
@@ -52,6 +53,8 @@ const NavigationMenu = () => {
     ? '2'
     : location.pathname.startsWith('/admin/settings') || location.pathname.startsWith('/users') || location.pathname.startsWith('/settings/kline-mappings')
     ? '6'
+    : location.pathname.startsWith('/long-term')
+    ? '7'
     : location.pathname.startsWith('/options')
     ? '5'
     : location.pathname.startsWith('/dashboard') || location.pathname === '/'
@@ -60,6 +63,7 @@ const NavigationMenu = () => {
 
   const menuItems = [
     { key: '4', label: <Link to="/dashboard">数据看板</Link> },
+    { key: '7', label: <Link to="/long-term">远期价值</Link> },
     { key: '5', label: <Link to="/options">期权</Link> },
     ...(user?.role === 'admin'
       ? [
@@ -154,6 +158,7 @@ const AppContent = () => {
               <Route element={<ProtectedRoute />}>
                 <Route path="/" element={<Dashboard />} />
                 <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/long-term" element={<LongTermValuePage />} />
                 <Route path="/options" element={<OptionsPage />} />
                 <Route path="/input" element={
                   <AdminRoute>

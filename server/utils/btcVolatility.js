@@ -1,7 +1,10 @@
 const BINANCE_USDM_KLINES_URL = 'https://fapi.binance.com/fapi/v1/klines';
+const BINANCE_EAPI_INDEX_URL = 'https://eapi.binance.com/eapi/v1/index';
+const BINANCE_EAPI_MARK_URL = 'https://eapi.binance.com/eapi/v1/mark';
 const DERIBIT_API_URL = 'https://www.deribit.com/api/v2/public/get_volatility_index_data';
 const DEFAULT_ATR_PERIOD = 14;
 const ONE_HOUR_MS = 60 * 60 * 1000;
+const ONE_DAY_MS = 24 * ONE_HOUR_MS;
 const DERIBIT_DIRECT_DVOL_RESOLUTIONS = new Set(['1', '60', '3600', '43200', '1D']);
 // Deribit 每页最多 1000 个点，限制翻页次数避免极端区间打爆上游
 const DERIBIT_DVOL_MAX_PAGES = 20;
@@ -158,6 +161,105 @@ async function fetchDeribitDvol({ currency = 'BTC', fetchImpl = global.fetch, no
 
   const latest = rows[rows.length - 1];
   return parseDeribitDvolCandle(latest);
+}
+
+/**
+ * 解析币安期权合约名，例如 "BTC-261225-62000-C" -> { underlying: 'BTC', expiryMs, strike: 62000, side: 'C' }
+ */
+function parseBinanceOptionSymbol(symbol) {
+  const match = String(symbol || '').trim().match(/^([A-Z]+)-(\d{2})(\d{2})(\d{2})-(\d+(?:\.\d+)?)-([CP])$/);
+  if (!match) return null;
+  const year = 2000 + Number(match[2]);
+  const month = Number(match[3]) - 1;
+  const day = Number(match[4]);
+  // 币安期权统一在到期日 08:00 UTC 交割
+  const expiryMs = Date.UTC(year, month, day, 8, 0, 0, 0);
+  const strike = Number(match[5]);
+  if (!Number.isFinite(expiryMs) || !Number.isFinite(strike) || strike <= 0) return null;
+
+  return {
+    underlying: match[1],
+    expiryMs,
+    strike,
+    side: match[6],
+  };
+}
+
+/**
+ * Deribit 维护（如 503 system_maintenance）时，从 Binance Options 公共接口计算 ~30 天平值期权年化隐含波动率（百分比刻度，对齐 DVOL）
+ */
+async function fetchBinanceAtmOptionIv({
+  underlying = 'BTCUSDT',
+  spotPriceHint = null,
+  fetchImpl = global.fetch,
+  now = Date.now(),
+} = {}) {
+  const indexUrl = `${BINANCE_EAPI_INDEX_URL}?${new URLSearchParams({ underlying }).toString()}`;
+  const [indexPayload, markPayload] = await Promise.all([
+    fetchJson(indexUrl, fetchImpl).catch(() => null),
+    fetchJson(BINANCE_EAPI_MARK_URL, fetchImpl),
+  ]);
+
+  if (!Array.isArray(markPayload) || markPayload.length === 0) {
+    throw new Error('Binance Options markIV response is empty');
+  }
+
+  const indexSpot = Number(indexPayload?.indexPrice);
+  const spotPrice = Number.isFinite(indexSpot) && indexSpot > 0
+    ? indexSpot
+    : (Number.isFinite(Number(spotPriceHint)) && Number(spotPriceHint) > 0 ? Number(spotPriceHint) : null);
+  if (!spotPrice) {
+    throw new Error('Unable to resolve BTC spot price for Binance Options ATM IV');
+  }
+
+  const baseAsset = underlying.replace(/USDT$/i, '') || 'BTC';
+  const minExpiryMs = now + 2 * ONE_DAY_MS;
+  const targetExpiryMs = now + 30 * ONE_DAY_MS;
+
+  const parsedContracts = [];
+  markPayload.forEach((entry) => {
+    const meta = parseBinanceOptionSymbol(entry?.symbol);
+    if (!meta || meta.underlying !== baseAsset || meta.expiryMs <= minExpiryMs) return;
+    const rawMarkIv = Number(entry?.markIV);
+    // Binance eapi markIV 为小数形式（0.486 表示 48.6%），兼容若大于 3 则已是百分比
+    if (!Number.isFinite(rawMarkIv) || rawMarkIv <= 0) return;
+    const annualizedPercent = rawMarkIv <= 3 ? rawMarkIv * 100 : rawMarkIv;
+    if (annualizedPercent <= 0 || annualizedPercent > 500) return;
+
+    parsedContracts.push({
+      symbol: entry.symbol,
+      expiryMs: meta.expiryMs,
+      strike: meta.strike,
+      strikeDistance: Math.abs(meta.strike - spotPrice),
+      annualizedPercent,
+    });
+  });
+
+  if (parsedContracts.length === 0) {
+    throw new Error('No valid BTC option contracts found in Binance markIV payload');
+  }
+
+  const expiries = [...new Set(parsedContracts.map(c => c.expiryMs))]
+    .sort((a, b) => Math.abs(a - targetExpiryMs) - Math.abs(b - targetExpiryMs));
+  const bestExpiryMs = expiries[0];
+
+  const atmCandidates = parsedContracts
+    .filter(c => c.expiryMs === bestExpiryMs)
+    .sort((a, b) => a.strikeDistance - b.strikeDistance)
+    .slice(0, 4);
+
+  const annualizedIvPercent = atmCandidates.reduce((sum, c) => sum + c.annualizedPercent, 0) / atmCandidates.length;
+  const expiryDateStr = new Date(bestExpiryMs).toISOString().slice(0, 10);
+
+  return {
+    timestamp: new Date(Number(indexPayload?.time) || now).toISOString(),
+    open: annualizedIvPercent,
+    high: annualizedIvPercent,
+    low: annualizedIvPercent,
+    close: annualizedIvPercent,
+    source: `Binance Options ATM IV (${expiryDateStr} 容灾回退)`,
+    isFallback: true,
+  };
 }
 
 function parseDeribitDvolCandle(row) {
@@ -337,15 +439,39 @@ async function buildBtcVolatilityHistory({
   };
 }
 
-async function buildBtcVolatilitySnapshot({ fetchImpl = global.fetch, period = DEFAULT_ATR_PERIOD, now = Date.now() } = {}) {
-  const [klines, dvol] = await Promise.all([
-    fetchBinanceDailyKlines({ period, fetchImpl }),
-    fetchDeribitDvol({ fetchImpl, now }),
-  ]);
-
+async function buildBtcVolatilitySnapshot({
+  fetchImpl = global.fetch,
+  period = DEFAULT_ATR_PERIOD,
+  now = Date.now(),
+  allowFallbackIv = true,
+} = {}) {
+  const klines = await fetchBinanceDailyKlines({ period, fetchImpl });
   const atr = calculateAtr(klines, period);
   const latestKline = klines[klines.length - 1];
   const currentPrice = latestKline.close;
+
+  let dvol = null;
+  let ivSource = 'Deribit BTC DVOL';
+  let isFallbackIv = false;
+  let fallbackReason = null;
+
+  try {
+    dvol = await fetchDeribitDvol({ fetchImpl, now });
+  } catch (deribitError) {
+    if (!allowFallbackIv) {
+      throw deribitError;
+    }
+    fallbackReason = deribitError.message || String(deribitError);
+    const binanceAtmIv = await fetchBinanceAtmOptionIv({
+      spotPriceHint: currentPrice,
+      fetchImpl,
+      now,
+    });
+    dvol = binanceAtmIv;
+    ivSource = binanceAtmIv.source;
+    isFallbackIv = true;
+  }
+
   const dailyRv = calculateDailyRv({ atr, currentPrice });
   const dailyIv = calculateDailyIvFromDvol(dvol.close);
   const comparison = classifyVolatilityComparison({ dailyRv, dailyIv });
@@ -359,9 +485,11 @@ async function buildBtcVolatilitySnapshot({ fetchImpl = global.fetch, period = D
     dvolAnnualizedPercent: dvol.close,
     dailyIv,
     comparison,
+    isFallbackIv,
+    fallbackReason,
     sources: {
       rv: 'Binance USD-M BTCUSDT 1d klines',
-      iv: 'Deribit BTC DVOL',
+      iv: ivSource,
     },
     timestamps: {
       generatedAt: new Date(now).toISOString(),
@@ -373,6 +501,8 @@ async function buildBtcVolatilitySnapshot({ fetchImpl = global.fetch, period = D
 }
 
 module.exports = {
+  BINANCE_EAPI_INDEX_URL,
+  BINANCE_EAPI_MARK_URL,
   BINANCE_USDM_KLINES_URL,
   DERIBIT_API_URL,
   DERIBIT_DVOL_MAX_PAGES,
@@ -387,10 +517,13 @@ module.exports = {
   calculateDailyRv,
   calculateTrueRange,
   classifyVolatilityComparison,
+  fetchBinanceAtmOptionIv,
   fetchBinanceDailyKlines,
   fetchDeribitDvol,
   fetchDeribitDvolCandles,
   parseBinanceDailyKline,
+  parseBinanceOptionSymbol,
   parseDeribitDvolCandle,
+  parseResolutionSeconds,
   resolveDvolSourceResolution,
 };

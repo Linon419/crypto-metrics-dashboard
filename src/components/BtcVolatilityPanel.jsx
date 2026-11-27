@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Segmented, Spin, Tag, Typography } from 'antd';
+import { Alert, Button, Segmented, Spin, Tag, Tooltip, Typography } from 'antd';
 import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { fetchBtcVolatility } from '../services/api';
 
@@ -145,6 +145,11 @@ function BtcVolatilityPanel() {
           ]}
         />
         {getComparisonTag(result.comparison)}
+        {result.isFallbackIv && (
+          <Tooltip title={`Deribit 维护中，已自动切换至 ${result.sources?.iv || '币安期权隐含波动率'}`}>
+            <Tag color="gold">币安IV容灾</Tag>
+          </Tooltip>
+        )}
       </div>
 
       <div className="btc-vol-panel__metrics">

@@ -994,6 +994,82 @@ async function testWebDeliveryIndependentOfTelegram() {
       { externalId: 'telegram:blocked', title: 't', content: 'c', category: 'favorite', priority: 'critical' },
     ]);
     assert.ok(posted.includes('telegram:blocked'));
+
+    // 远期价值双条件共振通知测试（现价触碰 + 插针触碰格式化 + 去重幂等）
+    const { checkUserLongTermValueAlerts, formatLongTermLayoutMessage } = scheduler.__testUtils;
+    telegramMode = 'ok';
+    const postedPayloads = [];
+    UserAuth.makeUserAuthenticatedRequest = async (_chatId, method, endpoint, data) => {
+      if (endpoint === '/long-term' && method === 'get') {
+        return {
+          success: true,
+          items: [
+            {
+              symbol: 'BTC',
+              label: 'BTC',
+              enabled: true,
+              bothMet: true,
+              farSchellingPoint: 45600,
+              condition1: {
+                met: true,
+                previousNode: { date: '2026-05-02', otcIndex: 920 },
+                latestNode: { date: '2026-06-02', otcIndex: 1080 },
+              },
+              condition2: {
+                met: true,
+                spotTouched: true,
+                wickTouched: true,
+                currentPrice: 44900,
+                recentLow: 44500,
+              },
+            },
+            {
+              symbol: 'TSM',
+              label: 'TSM',
+              enabled: true,
+              bothMet: false,
+              farSchellingPoint: 259.5,
+            },
+          ],
+        };
+      }
+      if (endpoint === '/notifications' && method === 'post') {
+        postedPayloads.push(data);
+        return { success: true };
+      }
+      throw new Error(`Unexpected request in long-term test: ${method} ${endpoint}`);
+    };
+
+    const wickMsg = formatLongTermLayoutMessage({
+      symbol: 'ETH',
+      label: 'ETH',
+      farSchellingPoint: 1017,
+      condition1: {
+        previousNode: { date: '2026-04-01', otcIndex: 600 },
+        latestNode: { date: '2026-05-01', otcIndex: 720 },
+      },
+      condition2: {
+        spotTouched: false,
+        wickTouched: true,
+        recentLow: 1005,
+      },
+    });
+    assert.ok(wickMsg.includes('近期日线插针最低'));
+    assert.ok(wickMsg.includes('1005'));
+
+    const sentBeforeLt = sentMessages.length;
+    const firstLtCount = await checkUserLongTermValueAlerts(9, '2026-08-19');
+    assert.strictEqual(firstLtCount, 1);
+    assert.strictEqual(sentMessages.length, sentBeforeLt + 1);
+    assert.ok(sentMessages[sentMessages.length - 1].includes('远期价值左侧布局信号'));
+    assert.strictEqual(postedPayloads.length, 1);
+    assert.strictEqual(postedPayloads[0].category, 'long_term');
+    assert.strictEqual(postedPayloads[0].externalId, 'long_term_layout:BTC:45600:2026-06-02');
+
+    // 同一锚点再次轮询不再重复发送
+    const secondLtCount = await checkUserLongTermValueAlerts(9, '2026-08-20');
+    assert.strictEqual(secondLtCount, 0);
+    assert.strictEqual(sentMessages.length, sentBeforeLt + 1);
   } finally {
     console.error = originalError;
     console.warn = originalWarn;

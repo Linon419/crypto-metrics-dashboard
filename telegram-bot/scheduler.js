@@ -431,8 +431,8 @@ function buildWebNotificationPayload(message, options = {}) {
         .digest('hex');
 
     return {
-        externalId: `telegram:${digest}`,
-        source: 'telegram',
+        externalId: options.externalId || `telegram:${digest}`,
+        source: options.source || 'telegram',
         title: String(title).slice(0, 160),
         content: content.slice(0, 12000),
         category: options.category || inferWebNotificationCategory(content),
@@ -1184,6 +1184,72 @@ async function processDataUpdate(chatId, data, lastSnapshot, currentSnapshot) {
     );
 }
 
+function formatLongTermLayoutMessage(item) {
+    const touchText = item?.condition2?.spotTouched
+        ? `现价 <b>${escapeHtml(formatNumber(item.condition2.currentPrice))}</b> ≤ 远期谢林点 <b>${escapeHtml(formatNumber(item.farSchellingPoint))}</b>`
+        : `近期日线插针最低 <b>${escapeHtml(formatNumber(item?.condition2?.recentLow))}</b> ≤ 远期谢林点 <b>${escapeHtml(formatNumber(item.farSchellingPoint))}</b>`;
+    const prevNode = item?.condition1?.previousNode;
+    const latestNode = item?.condition1?.latestNode;
+
+    return [
+        `<b>🎯 远期价值左侧布局信号</b>`,
+        ``,
+        `<b>${escapeHtml(item.symbol)}</b> · ${escapeHtml(item.label || item.symbol)}`,
+        `条件1（改善爆破）：${escapeHtml(prevNode?.date || '-')} (OTC ${escapeHtml(formatNumber(prevNode?.otcIndex))}) → <b>${escapeHtml(latestNode?.date || '-')} (OTC ${escapeHtml(formatNumber(latestNode?.otcIndex))})</b>`,
+        `条件2（远期谢林）：${touchText}`,
+        `周期定位：长期持有（&gt;1年）左侧击球区已双条件共振`
+    ].join('\n');
+}
+
+async function checkUserLongTermValueAlerts(chatId, currentDate = getSchedulerDate()) {
+    if (!UserAuth?.makeUserAuthenticatedRequest) return 0;
+
+    let overview;
+    try {
+        overview = await UserAuth.makeUserAuthenticatedRequest(chatId, 'get', '/long-term');
+    } catch (error) {
+        console.warn(`Skipping long-term value check for ${chatId}:`, error.message);
+        return 0;
+    }
+
+    const readyItems = (Array.isArray(overview?.items) ? overview.items : [])
+        .filter(item => item?.enabled && item?.bothMet);
+    if (readyItems.length === 0) return 0;
+
+    let sentCount = 0;
+    for (const item of readyItems) {
+        const anchorDate = item?.condition1?.latestNode?.date || currentDate;
+        const notificationType = `long_term_layout:${item.farSchellingPoint}`;
+        const alreadySent = await hasNotificationSent(chatId, item.symbol, notificationType, anchorDate);
+        if (alreadySent) continue;
+
+        const message = formatLongTermLayoutMessage(item);
+        const externalId = `long_term_layout:${item.symbol}:${item.farSchellingPoint}:${anchorDate}`;
+        const webPayload = buildWebNotificationPayload(message, {
+            externalId,
+            source: 'long_term',
+            title: `🎯 远期左侧布局信号：${item.label || item.symbol} (${item.symbol})`,
+            category: 'long_term',
+            priority: 'high',
+            coinSymbol: item.symbol,
+            notificationDate: currentDate,
+            metadata: {
+                symbol: item.symbol,
+                label: item.label,
+                farSchellingPoint: item.farSchellingPoint,
+                currentPrice: item?.condition2?.currentPrice ?? null,
+                recentLow: item?.condition2?.recentLow ?? null,
+            }
+        });
+
+        await deliverNotification(chatId, message, [webPayload]);
+        await recordNotification(chatId, item.symbol, notificationType, anchorDate);
+        sentCount += 1;
+    }
+
+    return sentCount;
+}
+
 // 检查数据更新并按数据日期逐日推送通知
 async function checkDataUpdates() {
     console.log('Checking for dashboard data updates...');
@@ -1235,6 +1301,8 @@ async function checkDataUpdates() {
                     lastDataSnapshot.set(chatId, currentSnapshot);
                     lastSnapshot = currentSnapshot;
                 }
+
+                await checkUserLongTermValueAlerts(chatId);
             } catch (userError) {
                 console.error(`Error checking data updates for user ${chatId}:`, userError);
             }
@@ -1832,10 +1900,12 @@ module.exports = {
         buildDataUpdateWebPayload,
         buildWebNotificationPayload,
         checkUserFavoriteAlerts,
+        checkUserLongTermValueAlerts,
         clearUserSnapshot,
         createDataSnapshot,
         deliverNotification,
         flushWebNotificationOutbox,
+        formatLongTermLayoutMessage,
         hasDataChanged,
         splitTelegramMessage,
         formatComprehensiveNotification,

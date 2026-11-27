@@ -24,6 +24,7 @@ const CATEGORY_META = {
   strategy: { label: '策略', tone: 'blue' },
   momentum: { label: '动能', tone: 'volcano' },
   favorite: { label: '收藏', tone: 'magenta' },
+  long_term: { label: '远期价值', tone: 'cyan' },
   system: { label: '系统', tone: 'default' },
 };
 

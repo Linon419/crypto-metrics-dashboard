@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../models');
-const { Coin, DailyMetric, LiquidityOverview, OptionTuning, TrendingCoin, sequelize } = db; // 从 db 中获取 sequelize
+const { Coin, DailyMetric, LiquidityOverview, LongTermValueTarget, OptionTuning, TrendingCoin, sequelize } = db; // 从 db 中获取 sequelize
 const { Op } = require('sequelize');
 
 const openaiService = require('../services/openaiService');
@@ -92,6 +92,8 @@ router.post('/input', requireAdminOrAgentWriter, async (req, res) => {
       processedSummary: {
         coinsProcessed: result.coins.length,
         liquidityUpdated: result.liquidityUpdated,
+        optionTuningUpdated: result.optionTuningUpdated,
+        longTermTargetsUpdated: result.longTermTargetsUpdated || 0,
         trendingCoinsProcessed: result.trendingCoins.length
       }
     });
@@ -337,6 +339,7 @@ router.get('/export-all', requireAdmin, async (req, res) => {
         allHistoricalMetricsRaw,
         allLiquidityHistory,
         allOptionTunings,
+        allLongTermTargets,
         allTrendingCoinsHistory,
         dateRange
     ] = await Promise.all([
@@ -344,6 +347,7 @@ router.get('/export-all', requireAdmin, async (req, res) => {
         DailyMetric.findAll({ include: [{ model: Coin, as: 'coin', attributes: ['symbol'] }], order: [['date', 'DESC'], ['coin_id', 'ASC']] }),
         LiquidityOverview.findAll({ order: [['date', 'DESC']] }),
         OptionTuning ? OptionTuning.findAll({ order: [['date', 'DESC'], ['timestamp', 'DESC'], ['id', 'DESC']] }) : [],
+        LongTermValueTarget ? LongTermValueTarget.findAll({ order: [['sort_order', 'ASC'], ['id', 'ASC']] }) : [],
         TrendingCoin.findAll({ order: [['date', 'DESC'], ['symbol', 'ASC']] }),
         DailyMetric.findOne({
             attributes: [
@@ -415,6 +419,7 @@ router.get('/export-all', requireAdmin, async (req, res) => {
       allHistoricalMetricsRaw,
       allLiquidityHistory,
       allOptionTunings,
+      allLongTermTargets,
       allTrendingCoinsHistory,
       latestProcessedData: latestProcessedData || {}, // 确保有默认值
       historicalChartData,
@@ -442,7 +447,7 @@ router.post('/import-database', requireAdmin, async (req, res) => {
   const transaction = await sequelize.transaction();
 
   try {
-    let counts = { coins: 0, metrics: 0, liquidity: 0, optionTunings: 0, trending: 0 };
+    let counts = { coins: 0, metrics: 0, liquidity: 0, optionTunings: 0, longTermTargets: 0, trending: 0 };
 
     // 1. 导入/更新 Coins
     if (dumpData.allCoinsInfo.length > 0) {
@@ -548,6 +553,34 @@ router.post('/import-database', requireAdmin, async (req, res) => {
             const [instance, created] = await OptionTuning.findOrCreate({ where: buildVersionWhere({}, optionTimeInfo), defaults: optionTuningPayload, transaction });
             if (!created) await instance.update(optionTuningPayload, { transaction });
             counts.optionTunings++;
+        }
+    }
+
+    // 4.5 导入/更新远期价值标的 LongTermValueTargets
+    if (LongTermValueTarget && Array.isArray(dumpData.allLongTermTargets) && dumpData.allLongTermTargets.length > 0) {
+        console.log(`[IMPORT_DB] Processing ${dumpData.allLongTermTargets.length} long-term targets...`);
+        for (const ltData of dumpData.allLongTermTargets) {
+            const symbolUpper = String(ltData?.symbol || '').trim().toUpperCase();
+            const point = Number(ltData?.far_schelling_point ?? ltData?.farSchellingPoint);
+            if (!symbolUpper || !Number.isFinite(point) || point <= 0) continue;
+            const payload = {
+                symbol: symbolUpper,
+                label: ltData.label || symbolUpper,
+                far_schelling_point: point,
+                sort_order: Number.isFinite(Number(ltData.sort_order ?? ltData.sortOrder))
+                    ? Number(ltData.sort_order ?? ltData.sortOrder)
+                    : 0,
+                enabled: ltData.enabled === undefined ? true : Boolean(ltData.enabled),
+                source_date: ltData.source_date || ltData.sourceDate || null,
+                notes: ltData.notes || null,
+            };
+            const [instance, created] = await LongTermValueTarget.findOrCreate({
+                where: { symbol: symbolUpper },
+                defaults: payload,
+                transaction,
+            });
+            if (!created) await instance.update(payload, { transaction });
+            counts.longTermTargets++;
         }
     }
 

@@ -18,6 +18,8 @@ export const dataCache = {
   lastBtcOptionChainFetchTime: 0,
   btcOptionStrategySetups: new Map(),
   coinKlines: new Map(),
+  longTermOverview: null,
+  lastLongTermOverviewFetchTime: 0,
 };
 
 export function resetDataCache() {
@@ -37,6 +39,8 @@ export function resetDataCache() {
   dataCache.lastBtcOptionChainFetchTime = 0;
   dataCache.btcOptionStrategySetups.clear();
   dataCache.coinKlines.clear();
+  dataCache.longTermOverview = null;
+  dataCache.lastLongTermOverviewFetchTime = 0;
 }
 
 export const AUTH_SESSION_EVENT = 'cm-auth-session-changed';

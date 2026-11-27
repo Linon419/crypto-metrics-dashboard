@@ -9,8 +9,10 @@ const KLINE_MARKETS = Object.freeze({
 const DERIBIT_BTC_DVOL_SYMBOL = 'BTC-DVOL';
 
 const BINANCE_USDM_SYMBOL_ALIASES = Object.freeze({
+  GOLD: 'XAUUSDT',
   HYNIX: 'SKHYNIXUSDT',
   SAMSUNG: 'SAMSUNGUSDT',
+  SILVER: 'XAGUSDT',
   SK_HYNIX: 'SKHYNIXUSDT',
 });
 
@@ -26,11 +28,9 @@ const YAHOO_SYMBOL_ALIASES = Object.freeze({
   CN_INDEX: '000300.SS',
   CN_ROBOT: '562500.SS',
   ESTATE: '^HSNP',
-  GOLD: 'XAU',
   NASDAO: '^IXIC',
   NASDAQ: '^IXIC',
   OIL: 'BZ=F',
-  SILVER: 'SLV',
 });
 
 const YAHOO_FINANCE_COIN_SYMBOLS = new Set([
@@ -38,13 +38,10 @@ const YAHOO_FINANCE_COIN_SYMBOLS = new Set([
   'AAOI',
   'AAPL',
   'AMZN',
-  'AXTI',
   'BABA',
   'COIN',
   'GOOG',
-  'HOOD',
   'MSFT',
-  'MU',
   'NVDA',
   'ORCL',
   'PLTR',
@@ -56,8 +53,12 @@ const DERIBIT_BTC_DVOL_COIN_SYMBOLS = new Set(['VEGA']);
 const CHINA_FUTURES_SINA_COIN_SYMBOLS = new Set(Object.keys(CHINA_FUTURES_SINA_SYMBOL_ALIASES));
 const VALID_MARKETS = new Set(Object.values(KLINE_MARKETS));
 const LEGACY_YAHOO_DEFAULTS = Object.freeze({
-  GOLD: 'GLD',
-  OIL: 'USO',
+  AXTI: ['AXTI'],
+  GOLD: ['GLD', 'XAU'],
+  HOOD: ['HOOD'],
+  MU: ['MU'],
+  OIL: ['USO'],
+  SILVER: ['SLV'],
 });
 
 function normalizeCoinSymbol(symbol) {
@@ -178,13 +179,22 @@ function toPlainMapping(mapping) {
 
 function isLegacyDefaultKlineMapping(coin, mapping, currentDefault) {
   const coinSymbol = normalizeCoinSymbol(coin?.symbol ?? mapping?.coin_symbol);
-  const legacyTradingSymbol = LEGACY_YAHOO_DEFAULTS[coinSymbol];
+  const rawLegacySymbols = LEGACY_YAHOO_DEFAULTS[coinSymbol];
+  const legacySymbols = Array.isArray(rawLegacySymbols)
+    ? rawLegacySymbols
+    : (rawLegacySymbols ? [rawLegacySymbols] : []);
+  if (legacySymbols.length === 0 || !currentDefault) return false;
+
+  const mappedSymbol = String(mapping?.trading_symbol || '').trim().toUpperCase();
+  const isDifferentTarget = (
+    currentDefault.market !== KLINE_MARKETS.YAHOO_FINANCE
+    || String(currentDefault.trading_symbol || '').trim().toUpperCase() !== mappedSymbol
+  );
+
   return Boolean(
-    legacyTradingSymbol
-    && mapping?.market === KLINE_MARKETS.YAHOO_FINANCE
-    && String(mapping?.trading_symbol || '').trim().toUpperCase() === legacyTradingSymbol
-    && currentDefault?.market === KLINE_MARKETS.YAHOO_FINANCE
-    && currentDefault?.trading_symbol !== legacyTradingSymbol
+    mapping?.market === KLINE_MARKETS.YAHOO_FINANCE
+    && legacySymbols.includes(mappedSymbol)
+    && isDifferentTarget
     && (!mapping?.notes || mapping.notes === '默认映射')
   );
 }

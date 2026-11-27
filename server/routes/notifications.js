@@ -5,7 +5,7 @@ const { Notification } = require('../models');
 // 只保留近 180 天，新通知写入时顺手清理该用户的过期记录
 const NOTIFICATION_RETENTION_DAYS = 180;
 
-const ALLOWED_CATEGORIES = new Set(['market', 'quality', 'strategy', 'momentum', 'favorite', 'system']);
+const ALLOWED_CATEGORIES = new Set(['market', 'quality', 'strategy', 'momentum', 'favorite', 'long_term', 'system']);
 const ALLOWED_PRIORITIES = new Set(['normal', 'high', 'critical']);
 
 function getUserId(req) {

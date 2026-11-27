@@ -53,11 +53,9 @@ const YAHOO_SYMBOL_ALIASES = {
   CN_INDEX: '000300.SS',
   CN_ROBOT: '562500.SS',
   ESTATE: '^HSNP',
-  GOLD: 'XAU',
   NASDAO: '^IXIC',
   NASDAQ: '^IXIC',
   OIL: 'BZ=F',
-  SILVER: 'SLV',
 };
 
 const DERIBIT_BTC_DVOL_COIN_SYMBOLS = new Set(['VEGA']);
@@ -69,13 +67,10 @@ const YAHOO_FINANCE_COIN_SYMBOLS = new Set([
   'AAOI',
   'AAPL',
   'AMZN',
-  'AXTI',
   'BABA',
   'COIN',
   'GOOG',
-  'HOOD',
   'MSFT',
-  'MU',
   'NVDA',
   'ORCL',
   'PLTR',
@@ -196,7 +191,7 @@ function normalizeTradingSymbol(symbol) {
   if (!normalized) {
     throw new Error('Coin symbol is required');
   }
-  return normalized.endsWith('USDT') ? normalized : `${normalized}USDT`;
+  return normalizeBinanceTradingSymbol(normalized);
 }
 
 function resolveYahooSymbol(symbol, klineMapping) {
