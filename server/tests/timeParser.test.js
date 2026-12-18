@@ -4,8 +4,11 @@ const assert = require('assert');
 
 const { parseFlexibleDateTime, parseWallClockInOffset } = require('../utils/timeParser');
 
+// 无年份输入（如 "5.20"）按参考日期推断年份，固定参考日期避免测试结果随运行当天变化
+const REFERENCE_DATE = new Date(2026, 4, 25);
+
 function assertLocalMinuteParse(input) {
-  const parsed = parseFlexibleDateTime(input);
+  const parsed = parseFlexibleDateTime(input, REFERENCE_DATE);
 
   assert.strictEqual(parsed.isValid, true);
   assert.strictEqual(parsed.date, '2026-05-20');
