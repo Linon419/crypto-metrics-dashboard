@@ -48,7 +48,7 @@ const getLiquidityBarColor = (value) => {
   return '#94a3b8';
 };
 
-function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow = false }) {
+function CoinDetailChart({ coin, reversal, onRefresh, selectedDate, isViewingLatest = false }) {
   const [metrics, setMetrics] = useState([]);
   const [liquidityHistory, setLiquidityHistory] = useState([]);
   const [liquidityLoading, setLiquidityLoading] = useState(false);
@@ -805,10 +805,13 @@ function CoinDetailChart({ coin, onRefresh, selectedDate, useLatestKlineWindow =
 
           {chartVersion === 'new' ? (
             <OtcCycleChart
+              reversal={reversal}
               symbol={coin?.symbol}
               startDate={effectiveStartDateStr}
               endDate={effectiveEndDateStr}
-              useLatestKlineWindow={useLatestKlineWindow && !customDateRange && timeRange === '1M'}
+              isViewingLatest={isViewingLatest && !customDateRange}
+              isLatestCustomRange={isViewingLatest && Boolean(customDateRange)}
+              useLatestKlineWindow={isViewingLatest && !customDateRange && timeRange === '1M'}
               embedded
               height={adaptiveCycleChartHeight}
             />

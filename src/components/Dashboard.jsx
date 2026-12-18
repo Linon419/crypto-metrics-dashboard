@@ -32,6 +32,7 @@ import LoadingPlaceholder from './LoadingPlaceholder';
 import FavoriteDebug from './FavoriteDebug';
 import {
   fetchLatestMetrics,
+  fetchReversals,
   fetchDataByDate,
   fetchAvailableDataDates,
   fetchKlineBackfillStatus,
@@ -842,6 +843,29 @@ function Dashboard() {
   const isViewingLatest = latestAvailableDateStr
     ? (selectedDateStr === latestAvailableDateStr && latestDateStr === latestAvailableDateStr)
     : Boolean(latestDateStr && selectedDateStr === latestDateStr);
+  const [analysis, setAnalysis] = useState(null);
+  const snapshotKey = `${isViewingLatest ? 'live' : 'history'}:${latestDateStr}:${marketCoins[0]?.timestamp || ''}`;
+  const snapshot = analysis?.key === snapshotKey && latestDateStr === selectedDateStr ? analysis : null;
+  useEffect(() => {
+    if (!marketCoins.length || !latestDateStr || latestDateStr !== selectedDateStr) return undefined;
+    const controller = new AbortController();
+    fetchReversals(isViewingLatest ? undefined : latestDateStr, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      const bySymbol = Object.fromEntries(result.items.map(item => [item.symbol, item]));
+      // Trending-only symbols are not in DailyMetric and have no reversal analysis.
+      const matchesVersion = result.items.length > 0 && result.items.every(item => {
+        const coin = marketCoins.find(row => row.symbol === item.symbol);
+        return coin && item.date === latestDateStr && (coin.timestamp || item.timestamp
+          ? Date.parse(coin.timestamp) === Date.parse(item.timestamp) : true);
+      });
+      if (result.date !== latestDateStr || !matchesVersion) throw new Error('分析版本不同，请刷新看板');
+      setAnalysis({ key: snapshotKey, bySymbol });
+    }).catch(() => {
+      if (!controller.signal.aborted) setAnalysis({ key: snapshotKey, error: true });
+    });
+    return () => controller.abort();
+  }, [marketCoins, isViewingLatest, latestDateStr, selectedDateStr, snapshotKey]);
+
   // 后台刷新回调里读不到最新的渲染值，用 ref 同步一份
   useEffect(() => {
     viewingLatestRef.current = isViewingLatest;
@@ -1192,9 +1216,10 @@ function Dashboard() {
                 <CoinDetailChart
                   key={selectedCoin}
                   coin={getSelectedCoinData()}
+                  reversal={snapshot?.bySymbol?.[selectedCoin]}
                   onRefresh={handleRefresh}
                   selectedDate={selectedDate}
-                  useLatestKlineWindow={isViewingLatest}
+                  isViewingLatest={isViewingLatest}
                 />
               </div>
             ) : (
@@ -1216,7 +1241,9 @@ function Dashboard() {
             />
 
             {/* OTC index table */}
+            {snapshot?.error && <Alert type="warning" showIcon message="反转分析暂不可用或版本不一致，请刷新看板。" />}
             <OtcIndexTable
+              reversals={snapshot?.bySymbol}
               coins={filteredCoins}
               marketCoins={allCoins}
               liquidity={liquidityData}

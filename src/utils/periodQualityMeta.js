@@ -1,9 +1,9 @@
 export const PERIOD_QUALITY_METHOD = {
   title: '关键节点趋势识别',
-  intro: '系统只比较关键节点的场外指数，并通过相邻节点是否持续同向变化判断周期质量。',
+  intro: '以最近一组可比较的相邻关键节点判断当前周期质量，周期首日也可参与比较。退场改善另算，不替代周期质量。',
   rules: [
-    '进场期相邻关键节点持续抬升为高质量，出现持平、下降或反复为低质量。',
-    '退场期相邻关键节点持续下行为高质量，出现持平、上升或反复为低质量。',
+    '进场期最近一组场外指数上升为高质量，持平或下降为低质量。',
+    '退场期最近一组场外指数下降为高质量，持平或上升为低质量。',
     '缺少可比较的关键节点时保持待观察。',
     '进场首日爆破高于 200 作为短线偏热提示，不直接改变周期质量。',
     '进场满一周后，若首周未跌回 200 且爆破均值走弱，系统直接下调为低质量进场。',
@@ -15,13 +15,13 @@ export const PERIOD_QUALITY_GUIDE = [
     key: 'high',
     color: 'success',
     label: '高质量',
-    description: '进场节点持续上升或退场节点持续下降，周期方向明确。',
+    description: '最近一组进场节点上升或退场节点下降。',
   },
   {
     key: 'low',
     color: 'error',
     label: '低质量',
-    description: '关键节点出现持平、反向或反复，周期更容易缩短。',
+    description: '最近一组节点持平、反向，或触发进场首周走弱规则。',
   },
   {
     key: 'pending',
@@ -48,13 +48,13 @@ const META = {
     tagColor: 'success',
     ribbonColor: 'green',
     shortText: '高进',
-    description: '2→3 与后续关键节点持续抬升，主力加仓连续，进场期更容易充分展开。',
+    description: '最近一组进场关键节点场外指数上升。',
   },
   低质量进场: {
     tagColor: 'error',
     ribbonColor: '#ff4d4f',
     shortText: '低进',
-    description: '关键节点缺少持续抬升，拉盘动力偏弱，进场期更容易缩短。',
+    description: '最近一组进场节点持平、下降，或首周爆破均值走弱且未跌回 200。',
   },
   '进场期 (待观察)': {
     tagColor: 'warning',
@@ -66,13 +66,13 @@ const META = {
     tagColor: 'success',
     ribbonColor: 'green',
     shortText: '高退',
-    description: '2→3 与后续关键节点持续下行，主力撤离明确，退场质量更高。',
+    description: '最近一组退场关键节点场外指数下降。',
   },
   低质量退场: {
     tagColor: 'error',
     ribbonColor: '#ff4d4f',
     shortText: '低退',
-    description: '关键节点出现反复或反抽偏强，退场期更容易变短。',
+    description: '最近一组退场关键节点场外指数持平或上升。',
   },
   '退场期 (待观察)': {
     tagColor: 'warning',

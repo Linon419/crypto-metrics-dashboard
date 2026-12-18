@@ -14,6 +14,7 @@ const {
 } = require('../utils/periodQuality');
 const { buildPeriodRiskNotes } = require('../utils/periodRiskNotes');
 const { evaluateStrategySignal } = require('../utils/strategySignals');
+const { getReversals } = require('../services/reversals');
 const { requireAdmin, requireAdminOrAgentWriter } = require('../middleware/auth');
 
 // 指标归一化/序列化/版本查询与持久化已抽至 utils/dailyMetrics
@@ -139,6 +140,21 @@ router.post('/input', requireAdminOrAgentWriter, async (req, res) => {
   }
 });
 
+
+// 独立读取已收盘的量价和转正节点；不触发行情同步。
+router.get('/reversals', async (req, res) => {
+  const { date } = req.query;
+  if (date !== undefined && (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)
+    || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) {
+    return res.status(400).json({ success: false, error: 'Invalid date' });
+  }
+  try {
+    res.json({ success: true, ...await getReversals(date) });
+  } catch (error) {
+    console.error('Failed to load reversal analysis:', error.message);
+    res.status(500).json({ success: false, error: 'Failed to load reversal analysis' });
+  }
+});
 
 // --- 路由：获取最新数据 (增强版，包含前一天对比和百分比变化) ---
 router.get('/latest', async (req, res) => {

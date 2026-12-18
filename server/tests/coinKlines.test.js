@@ -178,7 +178,7 @@ async function run() {
   const yahooRegularSessionQueryOptions = [];
   await findStoredCoinKlines({
     coinId: 1,
-    interval: '4h',
+    interval: '1h',
     market: YAHOO_FINANCE_MARKET,
     tradingSymbol: 'AMZN',
     limit: 1500,
@@ -190,6 +190,33 @@ async function run() {
     },
   });
   assert.strictEqual(yahooRegularSessionQueryOptions[0].where.volume[Op.gt], 0);
+
+  const regularBuckets = await findStoredCoinKlines({
+    coinId: 1, interval: '4h', market: YAHOO_FINANCE_MARKET, tradingSymbol: 'AMZN',
+    CoinKlineModel: {
+      async findAll({ where }) {
+        assert.strictEqual(where.volume, undefined);
+        return [16, 12, 8].map(hour => ({ ...where, open_time: new Date(Date.UTC(2025, 10, 25, hour)),
+          volume: hour === 16 ? 100 : 0 }));
+      },
+    },
+  });
+  assert.deepStrictEqual(regularBuckets.map(row => row.volume), [100, 0]);
+
+  const stockRows = [20, 16, 12].map(hour => ({ market: YAHOO_FINANCE_MARKET, trading_symbol: 'AAPL',
+    interval: '4h', open_time: new Date(Date.UTC(2025, 6, 8, hour)), volume: hour === 20 ? 0 : 100 }));
+  const latestStock = () => findStoredCoinKlines({
+    coinId: 1, interval: '4h', market: YAHOO_FINANCE_MARKET, tradingSymbol: 'AAPL', limit: 1,
+    CoinKlineModel: {
+      async findAll({ where, limit }) {
+        const before = where.open_time?.[Op.lt];
+        return stockRows.filter(row => !before || row.open_time < before).slice(0, limit);
+      },
+    },
+  });
+  assert.deepStrictEqual(await latestStock(), [stockRows[1]]);
+  stockRows[0].volume = 17;
+  assert.deepStrictEqual(await latestStock(), [stockRows[1]]);
 
   const yahooIndexSessionQueryOptions = [];
   await findStoredCoinKlines({

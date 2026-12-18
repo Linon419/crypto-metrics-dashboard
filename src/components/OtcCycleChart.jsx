@@ -8,6 +8,8 @@ import {
   createSeriesMarkers,
 } from 'lightweight-charts';
 import { Alert, Button, Segmented, Spin, Switch, Typography } from 'antd';
+import { percent, ratio, sourceName } from './ReversalPanel';
+import { buildReversalOverlay, reversalLayers, volumeAverages } from '../utils/reversalOverlay';
 import { AimOutlined, ReloadOutlined, UndoOutlined } from '@ant-design/icons';
 import { fetchCoinKlines, fetchCoinMetrics, subscribeCoinKlineStream } from '../services/api';
 import {
@@ -76,9 +78,12 @@ export {
 
 function OtcCycleChart({
   symbol = 'BTC',
+  reversal,
   startDate,
   endDate,
   useLatestKlineWindow = false,
+  isViewingLatest = true,
+  isLatestCustomRange = false,
   defaultInterval = DEFAULT_CHART_INTERVAL,
   farSchellingPoint = null,
   embedded = false,
@@ -86,10 +91,13 @@ function OtcCycleChart({
 }) {
   const normalizedSymbol = String(symbol || '').toUpperCase();
   const [interval, setInterval] = useState(defaultInterval || DEFAULT_CHART_INTERVAL);
-  // K 线与所属 symbol 一起保存：切币时立即作废，避免用上一个币的 market 判断数据源
-  const [klineState, setKlineState] = useState({ symbol: normalizedSymbol, klines: EMPTY_KLINES });
+  // 切换周期或复盘日期时，新流和请求失败都不能沿用旧区间的蜡烛。
+  const scope = JSON.stringify([normalizedSymbol, interval, startDate, endDate, isViewingLatest, useLatestKlineWindow]);
+  const [klineState, setKlineState] = useState({ scope, klines: EMPTY_KLINES });
   const [metrics, setMetrics] = useState([]);
+  const [volumeWarmup, setVolumeWarmup] = useState(EMPTY_KLINES);
   const [loading, setLoading] = useState(true);
+  const [polling, setPolling] = useState(false);
   const [expandingLeft, setExpandingLeft] = useState(false);
   const [error, setError] = useState(null);
   const [showMetricEvents, setShowMetricEvents] = useState(true);
@@ -100,6 +108,8 @@ function OtcCycleChart({
   const [hoveredMetricEvent, setHoveredMetricEvent] = useState(null);
   const [hoverValueLabels, setHoverValueLabels] = useState(null);
   const [hoverAxisLabel, setHoverAxisLabel] = useState(null);
+  const [layers, setLayers] = useState({ nodes: true });
+  const [hoverTime, setHoverTime] = useState(null);
   const [hoverVolume, setHoverVolume] = useState(null);
   const [annotationLabels, setAnnotationLabels] = useState([]);
   const panelRootRef = useRef(null);
@@ -116,18 +126,19 @@ function OtcCycleChart({
   const loadingOlderRef = useRef(false);
   const hasMoreLeftRef = useRef(true);
   const loadRequestSeqRef = useRef(0);
+  const loadingTicksRef = useRef(null);
   const [hasMoreLeft, setHasMoreLeft] = useState(true);
 
-  const klines = klineState.symbol === normalizedSymbol ? klineState.klines : EMPTY_KLINES;
+  const klines = klineState.scope === scope ? klineState.klines : EMPTY_KLINES;
   const setKlines = useCallback((updater) => {
     setKlineState((current) => {
-      const base = current.symbol === normalizedSymbol ? current.klines : EMPTY_KLINES;
+      const base = current.scope === scope ? current.klines : EMPTY_KLINES;
       return {
-        symbol: normalizedSymbol,
+        scope,
         klines: typeof updater === 'function' ? updater(base) : updater,
       };
     });
-  }, [normalizedSymbol]);
+  }, [scope]);
 
   const selectedPeriod = CHART_PERIODS.find(period => period.value === interval) || CHART_PERIODS[0];
   // 优先信任已加载 K 线上报的 market：映射可能已切到币安，静态表只是初始猜测
@@ -158,31 +169,34 @@ function OtcCycleChart({
   }, []);
 
   const loadChartData = useCallback(async ({ refresh = false, silent = false } = {}) => {
-    // 快速切换周期/日期时，只有最后一次请求可以写入状态
-    const requestSeq = loadRequestSeqRef.current + 1;
-    loadRequestSeqRef.current = requestSeq;
-    if (!silent) setLoading(true);
+    // 后台轮询不打断正在加载的区间或左侧扩展。
+    if (silent && (loadingTicksRef.current || loadingOlderRef.current)) return;
+    const requestSeq = ++loadRequestSeqRef.current;
+    const loadingTicks = new Map();
+    loadingTicksRef.current = loadingTicks;
+    setPolling(silent);
     if (!silent) {
+      loadingOlderRef.current = false;
+      setExpandingLeft(false);
+      setLoading(true);
       resetVisibleRangeTracking();
       updateHasMoreLeft(true);
     }
     setError(null);
     try {
-      const shouldPageDateRange = !useLatestKlineWindow && shouldUsePagedDateRangeKlines({
+      // 最新指标可能比行情落后几天，实时图按当前时间计算分页，不能截在指标日。
+      const startTime = parseLocalDateBoundaryMs(startDate, 'start');
+      const range = {
         interval: selectedPeriod.value,
-        startDate,
-        endDate,
-      });
+        startDate: startTime === null ? null : new Date(startTime).toISOString(),
+        endDate: isViewingLatest ? new Date().toISOString() : endDate,
+      };
+      const shouldPageDateRange = !useLatestKlineWindow && shouldUsePagedDateRangeKlines(range);
       const klineLimit = useLatestKlineWindow
         ? selectedPeriod.limit
         : shouldPageDateRange
           ? LEFT_EXPAND_LIMIT
-          : calculateDateRangeKlineLimit({
-          interval: selectedPeriod.value,
-          startDate,
-          endDate,
-          fallbackLimit: selectedPeriod.limit,
-        });
+          : calculateDateRangeKlineLimit({ ...range, fallbackLimit: selectedPeriod.limit });
       const klineRequest = {
         interval: selectedPeriod.value,
         limit: klineLimit,
@@ -195,41 +209,59 @@ function OtcCycleChart({
         }
       }
       // 区间按本地时区锚定，和轴刻度保持一致
-      if (!useLatestKlineWindow && !shouldPageDateRange && startDate) {
-        const startTime = parseLocalDateBoundaryMs(startDate, 'start');
-        if (startTime !== null) klineRequest.startTime = startTime;
+      if (!useLatestKlineWindow && !shouldPageDateRange && startTime !== null) {
+        klineRequest.startTime = startTime;
       }
-      if (!useLatestKlineWindow && endDate) {
+      if (!isViewingLatest && !useLatestKlineWindow && endDate) {
         const endTime = parseLocalDateBoundaryMs(endDate, 'end');
         if (endTime !== null) klineRequest.endTime = endTime;
       }
       const klineResult = await fetchCoinKlines(symbol, klineRequest);
       if (loadRequestSeqRef.current !== requestSeq) return;
-      const klineRange = getKlineDateRange(klineResult?.klines || []);
-      const metricResult = await fetchCoinMetrics(symbol, {
-        startDate: klineRange?.startDate || startDate,
-        endDate: endDate || klineRange?.endDate,
-      });
+      const history = klineResult?.klines || [];
+      const klineRange = getKlineDateRange(history);
+      // 只给均线补足区间前的样本，不改变蜡烛、指标查询与可见范围。
+      const boundary = klineRequest.startTime;
+      const [metricResult, warmup] = await Promise.allSettled([
+        fetchCoinMetrics(symbol, {
+          startDate: klineRange?.startDate || startDate,
+          endDate: endDate || klineRange?.endDate,
+        }),
+        boundary != null && history.length ? fetchCoinKlines(symbol, {
+          interval: selectedPeriod.value, endTime: boundary - 1, limit: 30, includePrePost,
+        }) : null,
+      ]);
       if (loadRequestSeqRef.current !== requestSeq) return;
-      setKlines(klineResult?.klines || []);
-      setMetrics(Array.isArray(metricResult) ? metricResult : []);
+      if (!silent || warmup.status === 'fulfilled') {
+        setVolumeWarmup((warmup.value?.klines || []).filter(bar => Date.parse(bar.openTime) < boundary).slice(-30));
+      }
+      const next = mergeKlinesByOpenTime(history, [...loadingTicks.values()]);
+      setKlines(current => silent ? mergeKlinesByOpenTime(current, next) : next);
+      const incoming = Array.isArray(metricResult.value) ? metricResult.value : [];
+      setMetrics(current => silent ? mergeMetricsByVersion(current, incoming) : incoming);
+      if (metricResult.status === 'rejected') setError(metricResult.reason?.message || '场外指标加载失败');
     } catch (err) {
       if (loadRequestSeqRef.current !== requestSeq) return;
+      const ticks = [...loadingTicks.values()];
+      if (ticks.length) setKlines(current => mergeKlinesByOpenTime(current, ticks));
       setError(err.message || '新版场外周期图加载失败');
     } finally {
-      if (!silent && loadRequestSeqRef.current === requestSeq) setLoading(false);
+      if (loadRequestSeqRef.current === requestSeq) {
+        loadingTicksRef.current = null;
+        if (silent) setPolling(false);
+        else setLoading(false);
+      }
     }
-  }, [endDate, includePrePost, isYahooFinanceSource, resetVisibleRangeTracking, selectedPeriod.limit, selectedPeriod.value, setKlines, startDate, symbol, updateHasMoreLeft, useLatestKlineWindow]);
+  }, [endDate, includePrePost, isViewingLatest, isYahooFinanceSource, resetVisibleRangeTracking, selectedPeriod.limit, selectedPeriod.value, setKlines, startDate, symbol, updateHasMoreLeft, useLatestKlineWindow]);
+
+  useEffect(() => {
+    setMetrics([]);
+    setVolumeWarmup(EMPTY_KLINES);
+  }, [scope]);
 
   useEffect(() => {
     loadChartData();
   }, [loadChartData]);
-
-  useEffect(() => {
-    resetVisibleRangeTracking();
-    loadingOlderRef.current = false;
-    updateHasMoreLeft(true);
-  }, [includePrePost, interval, resetVisibleRangeTracking, startDate, symbol, updateHasMoreLeft]);
 
   useEffect(() => {
     if (!isYahooFinanceSource) return () => {};
@@ -244,7 +276,7 @@ function OtcCycleChart({
   }, [isYahooFinanceSource, loadChartData]);
 
   const loadOlderKlines = useCallback(async () => {
-    if (loadingOlderRef.current || expandingLeft || klines.length === 0 || !hasMoreLeftRef.current) return;
+    if (loadingTicksRef.current || loadingOlderRef.current || expandingLeft || klines.length === 0 || !hasMoreLeftRef.current) return;
 
     const earliestOpenTime = klines.reduce((earliest, kline) => {
       const openTime = new Date(kline.openTime).getTime();
@@ -295,6 +327,8 @@ function OtcCycleChart({
         const openTime = new Date(kline.openTime).getTime();
         return Number.isFinite(openTime) && openTime < earliest ? openTime : earliest;
       }, earliestOpenTime);
+      // 蜡烛独立于指标提交，最后一页即使指标失败也不能只锁住扩展按钮。
+      setKlines(current => mergeKlinesByOpenTime(incomingKlines, current));
       if (lowerBoundary !== null && newEarliestOpenTime <= lowerBoundary) {
         updateHasMoreLeft(false);
       }
@@ -309,7 +343,6 @@ function OtcCycleChart({
           Array.isArray(metricResult) ? metricResult : [],
         ));
       }
-      setKlines(expandedKlines);
     } catch (err) {
       if (loadRequestSeqRef.current === activeSeqAtStart) {
         setError(err.message || '向左扩展K线失败');
@@ -323,7 +356,8 @@ function OtcCycleChart({
   }, [endDate, expandingLeft, includePrePost, isYahooFinanceSource, klines, selectedPeriod.value, setKlines, startDate, symbol, updateHasMoreLeft, useLatestKlineWindow]);
 
   useEffect(() => {
-    if (normalizedSymbol === 'VEGA' || isYahooFinanceSource) return () => {};
+    if (!isViewingLatest || normalizedSymbol === 'VEGA' || isYahooFinanceSource) return undefined;
+    let disposed = false;
 
     // 同一根 K 线在窗口内只保留最新一条
     const pendingKlines = new Map();
@@ -335,7 +369,12 @@ function OtcCycleChart({
       const incoming = Array.from(pendingKlines.values());
       pendingKlines.clear();
       if (incoming.length > 0) {
-        setKlines(current => mergeKlinesByOpenTime(current, incoming));
+        // 主请求完成前到达的收盘和新开盘都要保留，且不能混入上一个周期的历史。
+        if (loadingTicksRef.current) {
+          for (const bar of incoming) loadingTicksRef.current.set(bar.openTime, bar);
+        } else {
+          setKlines(current => mergeKlinesByOpenTime(current, incoming));
+        }
       }
     };
 
@@ -343,10 +382,10 @@ function OtcCycleChart({
       interval: selectedPeriod.value,
       onMessage: (message) => {
         if (
-          message?.interval !== selectedPeriod.value ||
+          disposed || message?.interval !== selectedPeriod.value ||
           !message?.kline?.openTime
         ) return;
-        pendingKlines.set(message.kline.openTime, message.kline);
+        pendingKlines.set(message.kline.openTime, { ...message.kline, isClosed: message.isClosed === true });
         if (flushTimer) return;
         const waitMs = LIVE_KLINE_FLUSH_INTERVAL_MS - (Date.now() - lastFlushAt);
         if (waitMs <= 0) {
@@ -362,15 +401,24 @@ function OtcCycleChart({
     });
 
     return () => {
+      disposed = true;
       if (flushTimer) window.clearTimeout(flushTimer);
       unsubscribe?.();
     };
-  }, [isYahooFinanceSource, normalizedSymbol, selectedPeriod.value, setKlines, symbol]);
+  }, [isViewingLatest, isYahooFinanceSource, normalizedSymbol, selectedPeriod.value, setKlines, symbol]);
 
   const model = useMemo(
     () => buildTradingViewCycleModel({ klines, metrics }),
     [klines, metrics],
   );
+  const overlay = useMemo(() => buildReversalOverlay(klines, reversal, layers, interval), [klines, reversal, layers, interval]);
+  const averages = useMemo(() => {
+    // 最新页的自定义区间只固定行情范围；历史复盘还必须受指标发布时间约束。
+    const end = parseLocalDateBoundaryMs(endDate, 'end');
+    const cutoff = isViewingLatest ? Date.now() : Math.min(end ?? Infinity,
+      isLatestCustomRange ? Date.now() : reversal?.cutoff ?? 0);
+    return volumeAverages(klines, interval, cutoff, volumeWarmup);
+  }, [klines, interval, isViewingLatest, isLatestCustomRange, endDate, reversal?.cutoff, volumeWarmup]);
   const visibleBars = getReviewVisibleBars(interval, model.rows.length);
   const priceChartHeight = Math.max(300, Math.round((height - 86) * 0.64));
   const indicatorChartHeight = Math.max(98, Math.round((height - 86) * 0.18));
@@ -554,6 +602,11 @@ function OtcCycleChart({
       title: '0',
     });
 
+    const averageSeries = ['#0891b2', '#d97706'].map(color => priceChart.addSeries(LineSeries, {
+      color, priceScaleId: 'volume', priceFormat: { type: 'volume' }, lineWidth: 1,
+      lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false,
+    }));
+
     const candleMarkers = createSeriesMarkers(candleSeries, [], { zOrder: 'top' });
     const otcMarkers = createSeriesMarkers(otcSeries, [], { zOrder: 'top' });
     const explosionMarkers = createSeriesMarkers(explosionSeries, [], { zOrder: 'top' });
@@ -588,6 +641,7 @@ function OtcCycleChart({
       }
       const hoveredVolume = param?.seriesData?.get?.(volumeSeries)?.value;
       setHoverVolume(Number.isFinite(hoveredVolume) ? hoveredVolume : null);
+      setHoverTime(param?.time ?? null);
 
       const event = findNearestMetricEventForTime(
         context.model.metricEvents,
@@ -752,6 +806,7 @@ function OtcCycleChart({
       candleSeries,
       charts,
       volumeSeries,
+      averageSeries,
       explosionMarkers,
       explosionSeries,
       otcMarkers,
@@ -816,6 +871,7 @@ function OtcCycleChart({
     try {
       handles.candleSeries.setData(model.candles);
       handles.volumeSeries.setData(model.volumes);
+      handles.averageSeries.forEach((series, i) => series.setData(averages[i]));
       handles.bollUpperSeries.setData(model.boll.upper);
       handles.bollMiddleSeries.setData(model.boll.middle);
       handles.bollLowerSeries.setData(model.boll.lower);
@@ -827,7 +883,8 @@ function OtcCycleChart({
       syncingRef.current = false;
     }
 
-    handles.candleMarkers?.setMarkers?.(showMetricEvents ? model.markers : []);
+    handles.candleMarkers?.setMarkers?.([...(showMetricEvents ? model.markers : []), ...overlay.markers]
+      .sort((left, right) => left.time - right.time));
     handles.otcMarkers?.setMarkers?.(showMetricEvents ? model.otcPointMarkers : []);
     handles.explosionMarkers?.setMarkers?.(showMetricEvents ? model.explosionPointMarkers : []);
 
@@ -889,9 +946,10 @@ function OtcCycleChart({
       if (chartHandlesRef.current !== handles) return;
       latestPriceLines.forEach(([series, line]) => series.removePriceLine?.(line));
     };
-  }, [applyAutomaticReviewRange, farSchellingPoint, hasChartRows, indicatorChartHeight, model, priceChartHeight, showMetricEvents, visibleBars]);
+  }, [applyAutomaticReviewRange, averages, overlay, farSchellingPoint, hasChartRows, indicatorChartHeight, model, priceChartHeight, showMetricEvents, visibleBars]);
 
   const latest = model.latest;
+  const volumeTime = hoverTime ?? model.rows.at(-1)?.time;
   const metricStatusText = showMetricEvents
     ? '指标时间点 开'
     : '指标时间点 关';
@@ -950,7 +1008,7 @@ function OtcCycleChart({
           <Button
             size="small"
             loading={expandingLeft}
-            disabled={loading || klines.length === 0 || !hasMoreLeft}
+            disabled={loading || polling || klines.length === 0 || !hasMoreLeft}
             onClick={loadOlderKlines}
           >
             {hasMoreLeft ? '向左扩展 1500 根' : '已到最早K线'}
@@ -976,6 +1034,15 @@ function OtcCycleChart({
         />
       )}
 
+      {reversal && (
+        <div className="flex flex-wrap items-center gap-3 mb-2 text-xs">
+          <Text type="secondary">分析源 {sourceName(reversal)} · {reversal.tradingSymbol || '—'}</Text>
+          {Object.entries(reversalLayers).map(([key, label]) => (
+            <label key={key}><input type="checkbox" aria-label={label} checked={Boolean(layers[key])}
+              onChange={() => setLayers(current => ({ ...current, [key]: !current[key] }))} /> {label}</label>
+          ))}
+        </div>
+      )}
       {loading && klines.length === 0 ? (
         <div className="otc-cycle-chart-panel__loading">
           <Spin size="small" />
@@ -996,6 +1063,15 @@ function OtcCycleChart({
             <span>{symbol} K线</span>
             <b>Close {formatPrice(latest?.close)}</b>
             <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--volume" />量 {formatVolume(hoverVolume ?? latest?.volume)}</b>
+            {averages.map((points, i) => {
+              const point = points.find(p => p.time === volumeTime);
+              return <b key={i} style={{ color: i ? '#d97706' : '#0891b2' }}>量 MA{i ? 30 : 7}（{interval}）{point ? formatVolume(point.value) : '—'}</b>;
+            })}
+            {overlay.hover.get(hoverTime)?.map((event, i) => (
+              <b key={`${event.label}-${i}`}>{event.date} {event.label} {event.previousDate && `上次 ${event.previousDate} · ${percent(event.change)} · 1H ${event.price ?? '—'}`}
+                {` 场外 ${event.otc ?? '—'} · 量 ${formatVolume(event.volume?.volume)} · 7日 ${ratio(event.volume?.ratio7)}`}
+              </b>
+            ))}
             <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--boll" />BOLL(20,2)</b>
             <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--ema100" />EMA100 {formatPrice(model.ema100.at(-1)?.value)}</b>
             <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--ema200" />EMA200 {formatPrice(model.ema200.at(-1)?.value)}</b>

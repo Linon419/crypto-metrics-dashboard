@@ -1,4 +1,5 @@
 const { Op } = require('sequelize');
+const { usBucketHours, volumeSessionTimes } = require('../services/reversalSessions');
 const {
   KLINE_MARKETS,
   findLatestMetricDate,
@@ -1105,10 +1106,11 @@ async function fetchDeribitBtcDvolKlines({
 }
 
 // 把细粒度K线按目标周期边界合并成真实蜡烛：开=首根开，高=最高，低=最低，收=末根收，量=求和
-function aggregateKlineRowsToInterval(rows = [], interval = DEFAULT_INTERVAL) {
+function aggregateKlineRowsToInterval(rows = [], interval = DEFAULT_INTERVAL, quoteTime = null) {
   const normalizedInterval = normalizeInterval(interval);
   const intervalMs = INTERVAL_MS[normalizedInterval];
   const buckets = new Map();
+  const components = new Map();
 
   [...rows]
     .filter(row => Number.isFinite(getStoredKlineOpenTimeMs(row)))
@@ -1116,6 +1118,8 @@ function aggregateKlineRowsToInterval(rows = [], interval = DEFAULT_INTERVAL) {
     .forEach((row) => {
       const bucketStart = Math.floor(getStoredKlineOpenTimeMs(row) / intervalMs) * intervalMs;
       const bucket = buckets.get(bucketStart);
+      if (!bucket) components.set(bucketStart, []);
+      components.get(bucketStart).push(row);
 
       if (!bucket) {
         buckets.set(bucketStart, {
@@ -1137,7 +1141,20 @@ function aggregateKlineRowsToInterval(rows = [], interval = DEFAULT_INTERVAL) {
 
   return Array.from(buckets.entries())
     .sort(([left], [right]) => left - right)
-    .map(([, row]) => row);
+    .map(([start, row]) => {
+      const expected = usBucketHours(row);
+      if (expected?.length) {
+        // Yahoo 的小时线可能缺失或重复。保留 OHLC，用已有的零量约定阻止残量进入均线。
+        // 常规和扩展交易时段共用存储键，盘前盘后分量不能覆盖常规成交量。
+        const parts = components.get(start).filter(part => expected.includes(getStoredKlineOpenTimeMs(part)));
+        // 上游报价也必须到达桶内最后一根的实际收盘，不能只依赖落库时间。
+        const sourceClosed = quoteTime == null || quoteTime >= Date.parse(volumeSessionTimes(row).volumeCloseTime);
+        const complete = sourceClosed && parts.length === expected.length && parts.every((part, index) =>
+          getStoredKlineOpenTimeMs(part) === expected[index] && part.volume > 0);
+        row.volume = complete ? parts.reduce((sum, part) => sum + part.volume, 0) : 0;
+      }
+      return row;
+    });
 }
 
 // Yahoo 会把正在形成的最后一根K线的时间戳返回为当前报价时间（秒级毛刺），
@@ -1219,15 +1236,12 @@ function parseYahooChartResult(result, {
     });
   });
 
-  const alignedRows = alignYahooInProgressRow(
-    rows,
-    intervalMs,
-    Number.isFinite(regularMarketTime) ? regularMarketTime * 1000 : null
-  );
-
-  return sourceInterval === normalizedInterval
-    ? alignedRows
-    : aggregateKlineRowsToInterval(alignedRows, normalizedInterval);
+  const quoteTime = Number.isFinite(regularMarketTime) && regularMarketTime > 0 ? regularMarketTime * 1000 : null;
+  const alignedRows = alignYahooInProgressRow(rows, intervalMs, quoteTime);
+  if (sourceInterval === normalizedInterval) return alignedRows;
+  // 缺少 meta 时，保留对齐前的报价时间，避免延迟写入把盘中快照当作收盘量。
+  const sourceTime = quoteTime ?? (alignedRows !== rows ? getStoredKlineOpenTimeMs(rows.at(-1)) : null);
+  return aggregateKlineRowsToInterval(alignedRows, normalizedInterval, sourceTime);
 }
 
 async function fetchMarketKlinesWithFallback(options) {
@@ -1547,11 +1561,10 @@ async function findStoredCoinKlines({
     where.trading_symbol = String(tradingSymbol).trim();
   }
   const yahooFilterSymbol = tradingSymbol || coinSymbol;
-  if (
-    market === YAHOO_FINANCE_MARKET
-    && !includePrePost
-    && shouldFilterYahooZeroVolumeRows(yahooFilterSymbol)
-  ) {
+  const regularStock = market === YAHOO_FINANCE_MARKET && !includePrePost
+    && shouldFilterYahooZeroVolumeRows(yahooFilterSymbol);
+  const filterAfterAggregation = regularStock && where.interval === '4h';
+  if (regularStock && !filterAfterAggregation) {
     where.volume = { [Op.gt]: 0 };
   }
 
@@ -1561,17 +1574,27 @@ async function findStoredCoinKlines({
     if (endTime) where.open_time[Op.lte] = new Date(toNumber(endTime, 'endTime'));
   }
 
-  return CoinKlineModel.findAll({
-    where,
-    order: [['open_time', 'DESC']],
-    limit: normalizeStoredKlineLimit({
-      interval,
-      limit,
-      startTime,
-      endTime,
-    }),
-    raw: true,
-  });
+  const target = normalizeStoredKlineLimit({ interval, limit, startTime, endTime });
+  const query = { where, order: [['open_time', 'DESC']], limit: target, raw: true };
+  if (!filterAfterAggregation) return CoinKlineModel.findAll(query);
+
+  // 盘前盘后零量不占用分页名额，常规时段的残缺桶保留价格并中断均线。
+  const rows = [];
+  let before = Infinity;
+  while (rows.length < target) {
+    const page = await CoinKlineModel.findAll(query);
+    rows.push(...page.filter(row => {
+      const regular = usBucketHours(row);
+      return regular ? regular.length > 0 : row.volume > 0;
+    }));
+    if (page.length < query.limit || rows.length >= target) break;
+    const cursor = getStoredKlineOpenTimeMs(page.at(-1));
+    if (cursor === null || cursor >= before) break;
+    before = cursor;
+    query.where = { ...where, open_time: { ...where.open_time, [Op.lt]: new Date(cursor) } };
+    query.limit = Math.max(30, target - rows.length);
+  }
+  return rows.slice(0, target);
 }
 
 function getStoredKlineOpenTimeMs(row) {
@@ -1611,6 +1634,8 @@ function mergePreferredAndYahooKlines({
 
 function serializeCoinKline(row) {
   return {
+    updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : null,
+    ...volumeSessionTimes(row),
     openTime: row.open_time instanceof Date ? row.open_time.toISOString() : new Date(row.open_time).toISOString(),
     closeTime: row.close_time instanceof Date ? row.close_time.toISOString() : new Date(row.close_time).toISOString(),
     market: row.market,

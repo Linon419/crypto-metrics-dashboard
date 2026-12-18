@@ -31,6 +31,26 @@ describe('OtcIndexTable', () => {
     expect(screen.getByText(/第.*条，共.*条/)).toBeInTheDocument();
   });
 
+  test('filters the watch pool and opens a dated reversal timeline without selecting a coin', async () => {
+    const select = jest.fn();
+    const node = { date: '2025-11-28', previousDate: '2025-11-24', label: '改善', change: 13.567,
+      otc: 678, previousOtc: 597, priceChange: 1.81, price: 89.86, previousPrice: 88.26, before: -22, explosion: 46 };
+    const item = { symbol: 'COIN1', nodes: [node], anchor: node, state: '量价确认', market: 'binance_usdm_perpetual',
+      tradingSymbol: 'TESTUSDT', volumeSupported: true, volume: { ratio7: 1.87, ratio30: null },
+      transitions: [{ date: node.date, label: '发现改善' }, { date: '2025-11-30', label: '量价确认' }] };
+    render(<OtcIndexTable coins={mockCoins.slice(0, 2)} onCoinSelect={select}
+      reversals={{ COIN1: item, COIN2: { ...item, symbol: 'COIN2', state: '改善失效', nodes: [] } }} />);
+    fireEvent.click(screen.getByRole('button', { name: /量价确认 1/ }));
+    expect(screen.queryByRole('button', { name: /COIN2 · 改善失效/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /改善 \+13.57%/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toHaveTextContent('2025-11-24');
+    expect(dialog).toHaveTextContent('+1.81%');
+    expect(dialog).toHaveTextContent('1.87×');
+    expect(dialog).toHaveTextContent('2025-11-30');
+    expect(select).not.toHaveBeenCalled();
+  });
+
   test('shows page size selector', () => {
     render(<OtcIndexTable coins={mockCoins} />);
     

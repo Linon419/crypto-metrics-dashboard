@@ -1070,6 +1070,29 @@ async function testWebDeliveryIndependentOfTelegram() {
     const secondLtCount = await checkUserLongTermValueAlerts(9, '2026-08-20');
     assert.strictEqual(secondLtCount, 0);
     assert.strictEqual(sentMessages.length, sentBeforeLt + 1);
+
+    const { checkReversalAlerts } = scheduler.__testUtils;
+    const anchor = { date: '2026-08-20', previousOtc: 973, otc: 1069, change: 9.87 };
+    const item = { symbol: 'BTC', anchor, transitions: [], risks: [] };
+    const poll = () => checkReversalAlerts(9, { items: [item] }, '2026-08-20');
+    assert.strictEqual(await poll(), 0);
+    item.transitions.push({ date: anchor.date, anchor: anchor.date, label: '发现改善', explosion: 48 });
+    telegramMode = 'fail';
+    await assert.rejects(poll());
+    const retryId = postedPayloads.at(-1).externalId;
+    telegramMode = 'ok';
+    assert.strictEqual(await poll(), 1);
+    assert.strictEqual(postedPayloads.at(-1).externalId, retryId);
+    assert.strictEqual(await poll(), 0);
+    item.transitions.push({ date: anchor.date, anchor: anchor.date, label: '量价确认', volume: { ratio7: 1.87, close: 105.47 } });
+    assert.strictEqual(await poll(), 1);
+    assert.match(sentMessages.at(-1), /1.87×/);
+    item.risks.push({ date: anchor.date, anchor: anchor.date, label: '撤离增强' });
+    assert.strictEqual(await poll(), 1);
+    assert.strictEqual(await poll(), 0);
+    assert.strictEqual(await checkReversalAlerts(10, { items: [item] }, '2026-08-20'), 0);
+    assert.strictEqual(await checkReversalAlerts(10, { items: [item] }, '2026-08-21'), 0);
+    assert.strictEqual(sentMessages.length, sentBeforeLt + 4);
   } finally {
     console.error = originalError;
     console.warn = originalWarn;

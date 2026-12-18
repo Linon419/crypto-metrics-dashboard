@@ -601,6 +601,7 @@ async function calculatePeriodQuality(coinId) {
 async function getQualityHistoryMapForCoins(coinIds, {
   upToDate = null,
   fromDate = null,
+  publishedThrough = null,
   limitDays = QUALITY_LOOKBACK_DAYS,
   DailyMetricModel = DailyMetric,
 } = {}) {
@@ -617,6 +618,10 @@ async function getQualityHistoryMapForCoins(coinIds, {
   if (upToDate) dateFilter[Op.lte] = upToDate;
 
   const where = { coin_id: { [Op.in]: validCoinIds } };
+  // Select the newest version available at replay time, not today's revision.
+  if (publishedThrough) {
+    where[Op.or] = [{ timestamp: null }, { timestamp: { [Op.lte]: publishedThrough } }];
+  }
   if (Object.getOwnPropertySymbols(dateFilter).length > 0) {
     where.date = dateFilter;
   }

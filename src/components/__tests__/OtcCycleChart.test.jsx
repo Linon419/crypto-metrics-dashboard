@@ -2,7 +2,7 @@ import React from 'react';
 import { act } from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { createChart } from 'lightweight-charts';
+import { createChart, createSeriesMarkers } from 'lightweight-charts';
 import OtcCycleChart, {
   buildMetricHoverValueLabels,
   buildReviewVisibleTimeRange,
@@ -13,6 +13,7 @@ import OtcCycleChart, {
   formatChartAxisTime,
 } from '../OtcCycleChart';
 import { fetchCoinKlines, fetchCoinMetrics, subscribeCoinKlineStream } from '../../services/api';
+import { volumeAverages } from '../../utils/reversalOverlay';
 
 process.env.TZ = 'Australia/Sydney';
 
@@ -163,6 +164,192 @@ test('preserves sub-dollar price precision when a low-priced symbol opens', asyn
     expectedPriceFormat,
     expectedPriceFormat,
   ]);
+});
+
+test('toggles reversal layers independently and plots volume averages on the daily chart', async () => {
+  const setMarkers = jest.fn();
+  createSeriesMarkers.mockReturnValueOnce({ setMarkers });
+  const series = buildRangeTestKlines(32).map((bar, day) => ({ ...bar,
+    openTime: new Date(Date.UTC(2026, 0, day + 1)).toISOString(),
+    closeTime: new Date(Date.UTC(2026, 0, day + 2) - 1).toISOString(), market: 'binance_spot', tradingSymbol: 'BTCUSDT',
+    updatedAt: new Date(Date.UTC(2026, 0, day + 2)).toISOString(),
+  }));
+  fetchCoinKlines.mockResolvedValue({ symbol: 'BTC', interval: '1d', klines: series });
+  fetchCoinMetrics.mockResolvedValue([]);
+  const reversal = { symbol: 'BTC', market: 'binance_spot', tradingSymbol: 'BTCUSDT', events: [
+    { at: Date.parse(series[3].openTime), label: '改善', layer: 'nodes', change: 13.57 },
+    { at: Date.parse(series[7].closeTime), label: '突破30日', layer: 'volume' },
+  ] };
+  render(<OtcCycleChart symbol="BTC" defaultInterval="1d" reversal={reversal} />);
+  await screen.findByTestId('cycle-chart');
+  const labels = () => setMarkers.mock.calls.at(-1)[0].map(m => m.text);
+  await waitFor(() => expect(labels()).toEqual(['改善 +13.57%']));
+  fireEvent.click(screen.getByLabelText('放量突破'));
+  expect(labels()).toEqual(['改善 +13.57%', '突破30日']);
+  fireEvent.click(screen.getByLabelText('关键节点'));
+  expect(labels()).toEqual(['突破30日']);
+  const price = mockChartInstances[0];
+  const lines = price.addSeries.mock.calls.flatMap(([type, options], i) => type === 'LineSeries' && options.priceScaleId === 'volume'
+    ? [price.addSeries.mock.results[i].value.setData.mock.calls.at(-1)[0].at(-1).value] : []);
+  expect(lines).toEqual([10, 10]);
+  expect(screen.getByText('量 MA7（1d）10')).toBeInTheDocument();
+  expect(screen.getByText('量 MA30（1d）10')).toBeInTheDocument();
+});
+
+test.each(['replay', 'custom without reversal'])('warms short daily averages only inside the range: %s', async mode => {
+  const bars = buildRangeTestKlines(38).map((bar, i) => ({ ...bar, market: 'binance_spot',
+    openTime: new Date(Date.UTC(2025, 10, i + 1)).toISOString(),
+    closeTime: new Date(Date.UTC(2025, 10, i + 2) - 1).toISOString(),
+    updatedAt: new Date(Date.UTC(2025, 10, i + 2)).toISOString() }));
+  fetchCoinKlines.mockResolvedValueOnce({ klines: bars.slice(30) }).mockResolvedValueOnce({ klines: bars.slice(0, 30) });
+  fetchCoinMetrics.mockResolvedValue([]);
+  render(<OtcCycleChart symbol="BTC" defaultInterval="1d" startDate="2025-12-01" endDate="2025-12-08"
+    isViewingLatest={false} isLatestCustomRange={mode !== 'replay'}
+    reversal={mode === 'replay' ? { cutoff: Date.parse(bars.at(-1).openTime) } : undefined} />);
+  await screen.findByText('最近 8 根');
+  expect(subscribeCoinKlineStream).not.toHaveBeenCalled();
+  expect(fetchCoinKlines).toHaveBeenLastCalledWith('BTC', expect.objectContaining({
+    interval: '1d', endTime: new Date(2025, 11, 1).getTime() - 1, limit: 30,
+  }));
+  expect(fetchCoinMetrics).toHaveBeenCalledWith('BTC', { startDate: '2025-12-01', endDate: '2025-12-08' });
+  const price = mockChartInstances[0];
+  const lines = price.addSeries.mock.calls.flatMap(([type, options], i) => type === 'LineSeries' && options.priceScaleId === 'volume'
+    ? [price.addSeries.mock.results[i].value.setData.mock.calls.at(-1)[0]] : []);
+  expect(lines).toHaveLength(2);
+  for (const line of lines) {
+    expect(line).toHaveLength(8);
+    expect(line[0]).toMatchObject({ time: Date.parse(bars[30].openTime) / 1000, value: 10 });
+  }
+});
+
+test('restarts both averages after stale, missing or unclosed volume samples', () => {
+  const bars = buildRangeTestKlines(39).map((bar, i) => ({ ...bar, market: 'binance_spot',
+    openTime: new Date(Date.UTC(2025, 0, i + 1)).toISOString(),
+    closeTime: new Date(Date.UTC(2025, 0, i + 2) - 1).toISOString(),
+    updatedAt: new Date(Date.UTC(2025, 0, i + 2)).toISOString(),
+  }));
+  const cutoff = Date.parse(bars.at(-1).openTime);
+  for (const bad of [{ updatedAt: bars[6].openTime }, { updatedAt: null }, { isClosed: false }]) {
+    const series = bars.map((bar, i) => i === 6 ? { ...bar, ...bad } : bar);
+    expect(volumeAverages(series.slice(0, 8), '1d', cutoff)[0]).toEqual([]);
+    const [short, long] = volumeAverages(series, '1d', cutoff);
+    expect(short[0].time).toBe(Date.parse(bars[14].openTime) / 1000);
+    expect(long[0].time).toBe(Date.parse(bars[37].openTime) / 1000);
+  }
+  expect(volumeAverages(bars, '1d', Date.parse(bars[7].openTime) - 1)[0]).toEqual([]);
+});
+
+test('hides the outgoing MA segments across source changes and gaps', () => {
+  const bars = buildRangeTestKlines(66).map((bar, i) => ({ ...bar, updatedAt: bar.closeTime,
+    market: i < 33 ? 'yahoo_finance' : 'binance_spot', tradingSymbol: i < 33 ? 'TEST' : 'TESTUSDT',
+    volume: i < 33 ? 10 : 1000,
+  }));
+  for (const points of volumeAverages(bars, '4h', Date.parse(bars.at(-1).openTime))) {
+    const next = points.findIndex(p => p.value === 1000);
+    expect(points[next - 1]).toMatchObject({ value: 10, color: 'transparent' });
+    expect(points[next].color).toBeUndefined();
+    expect(points.at(-1).value).toBe(1000);
+  }
+});
+
+test.each([1, 4])('breaks a Yahoo %ih average on an intraday gap but not overnight', hours => {
+  const bars = Array.from({ length: 18 }, (_, i) => {
+    const day = [3, 4, 5, 8, 9, 10][Math.floor(i / 3)];
+    const open = Date.UTC(2025, 11, day, hours === 1 ? 14 : 12, hours === 1 ? 30 : 0) + (i % 3) * hours * 3600000;
+    return { market: 'yahoo_finance', tradingSymbol: '^IXIC', volume: i < 10 ? 10 : 500,
+      openTime: new Date(open).toISOString(), closeTime: new Date(open + hours * 3600000 - 1).toISOString(),
+      updatedAt: new Date(open + hours * 3600000).toISOString() };
+  });
+  const average = () => volumeAverages(bars, `${hours}h`, Date.parse(bars.at(-1).openTime))[0];
+  expect(average()).toHaveLength(11);
+  bars.splice(10, 1);
+  const points = average();
+  expect(points).toHaveLength(3);
+  expect(points.at(-1)).toMatchObject({ value: 10, color: 'transparent' });
+});
+
+test('requires the prior session close and the next regular open across a weekend', () => {
+  const bars = Array.from({ length: 9 }, (_, i) => {
+    const open = Date.UTC(2025, 11, i < 7 ? 5 : 8, 14 + i % 7, 30);
+    const close = new Date(open + (i === 6 ? 0.5 : 1) * 3600000).toISOString();
+    return { market: 'yahoo_finance', tradingSymbol: '^IXIC', volume: 10,
+      openTime: new Date(open).toISOString(), volumeCloseTime: close, updatedAt: close,
+      previousSessionCloseTime: i === 7 ? '2025-12-05T21:00:00.000Z' : null };
+  });
+  const points = rows => volumeAverages(rows, '1h', Date.parse(bars[8].openTime))[0];
+  expect(points(bars)).toHaveLength(2);
+  expect(points(bars.filter((_, i) => i !== 7))).toEqual([]);
+  expect(points(bars.filter((_, i) => i !== 6))).toEqual([]);
+});
+
+test('waits for the last component hour of a US 4h volume bucket', () => {
+  const bars = [1, 2, 3].flatMap(day => [12, 16, 20].map(hour => {
+    const open = Date.UTC(2025, 11, day, hour);
+    const end = Math.min(open + 4.5 * 3600000, Date.UTC(2025, 11, day, 21));
+    return { market: 'yahoo_finance', tradingSymbol: '^IXIC', volume: 10,
+      openTime: new Date(open).toISOString(), closeTime: new Date(open + 4 * 3600000 - 1).toISOString(),
+      volumeCloseTime: new Date(end).toISOString(), updatedAt: new Date(end).toISOString() };
+  }));
+  const average = cutoff => volumeAverages(bars, '4h', Date.parse(`2025-12-03T${cutoff}:00Z`))[0];
+  bars[6].updatedAt = '2025-12-03T16:05:00Z';
+  expect(average('16:05')).toEqual([]);
+  expect(average('16:31')).toEqual([]);
+  bars[6].updatedAt = '2025-12-03T16:31:00Z';
+  expect(average('16:05')).toEqual([]);
+  expect(average('16:31')).toHaveLength(1);
+});
+
+test('uses the US session close and requires consecutive sessions for daily averages', () => {
+  const dates = [17, 18, 19, 20, 21, 24, 25, 26];
+  const bars = dates.map((day, i) => ({ market: 'yahoo_finance', tradingSymbol: '^IXIC', volume: 10,
+    openTime: new Date(Date.UTC(2025, 10, day, 14, 30)).toISOString(),
+    closeTime: new Date(Date.UTC(2025, 10, day + 1, 14, 30) - 1).toISOString(),
+    volumeCloseTime: new Date(Date.UTC(2025, 10, day, 21)).toISOString(),
+    previousSessionCloseTime: new Date(Date.UTC(2025, 10, dates[i - 1] || 14, 21)).toISOString(),
+    updatedAt: new Date(Date.UTC(2025, 10, day, 21, 1)).toISOString(),
+  }));
+  const averages = () => volumeAverages(bars, '1d', Date.parse(bars[7].openTime))[0];
+  expect(averages()).toHaveLength(1);
+  bars[6].updatedAt = bars[6].openTime;
+  expect(averages()).toHaveLength(0);
+  bars[6].updatedAt = bars[6].volumeCloseTime;
+  bars[6].previousSessionCloseTime = bars[4].volumeCloseTime;
+  expect(averages()).toHaveLength(0);
+});
+
+test('tracks live volume averages across rollover, hover and mouse leave without moving replay cutoff', async () => {
+  const series = buildRangeTestKlines(33).map((bar, i) => ({ ...bar, market: 'binance_usdm_perpetual',
+    tradingSymbol: 'BTCUSDT', updatedAt: bar.closeTime, volume: (i + 1) * 2 }));
+  const reversal = { cutoff: Date.parse(series[31].openTime), events: [] };
+  fetchCoinKlines.mockResolvedValue({ symbol: 'BTC', interval: '4h', klines: series.slice(0, 32) });
+  fetchCoinMetrics.mockResolvedValue([]);
+  const unsubscribe = jest.fn();
+  subscribeCoinKlineStream.mockReturnValueOnce(unsubscribe);
+  // A 3M preset is live even though it does not use the default 1M fetch window.
+  const { rerender } = render(<OtcCycleChart symbol="BTC" reversal={reversal} isViewingLatest
+    useLatestKlineWindow={false} startDate="2025-10-07" endDate="2026-01-06" />);
+  await screen.findByTestId('cycle-chart');
+  const legend = (short, long) => {
+    expect(screen.getByText(`量 MA7（4h）${short}`)).toBeInTheDocument();
+    expect(screen.getByText(`量 MA30（4h）${long}`)).toBeInTheDocument();
+  };
+  expect(fetchCoinKlines.mock.calls[0][1]).not.toHaveProperty('endTime');
+  legend(56, 33);
+  const onMessage = subscribeCoinKlineStream.mock.calls.at(-1)[1].onMessage;
+  act(() => onMessage({ interval: '4h', isClosed: false, kline: series[32] }));
+  legend(58, 35);
+  const move = mockChartInstances[0].subscribeCrosshairMove.mock.calls[0][0];
+  act(() => move({ time: Date.parse(series[30].openTime) / 1000, point: { x: 90, y: 80 } }));
+  legend(54, 31);
+  act(() => move({}));
+  legend(58, 35);
+  fetchCoinKlines.mockResolvedValue({ symbol: 'BTC', interval: '4h', klines: series });
+  rerender(<OtcCycleChart symbol="BTC" reversal={reversal} isViewingLatest={false} />);
+  await waitFor(() => legend('—', '—'));
+  expect(unsubscribe).toHaveBeenCalledTimes(1);
+  expect(subscribeCoinKlineStream).toHaveBeenCalledTimes(1);
+  act(() => onMessage({ interval: '4h', isClosed: true, kline: { ...series[32], close: 999 } }));
+  expect(screen.getByText('Close 533.00')).toBeInTheDocument();
 });
 
 test('draws a volume histogram overlay on the price pane with the latest volume in the legend', async () => {
@@ -341,6 +528,73 @@ test('loads 1500 older candles to the left and merges them with current candles'
     endDate: '2026-01-03',
   });
   await waitFor(() => expect(screen.getByText('最近 5 根')).toBeInTheDocument());
+});
+
+test('keeps the final left page at local midnight when its metrics fail', async () => {
+  const start = new Date(2025, 0, 1).getTime();
+  const bars = buildRangeTestKlines(3).map((bar, i) => ({ ...bar,
+    openTime: new Date(start + i * 3600000).toISOString(),
+    closeTime: new Date(start + (i + 1) * 3600000 - 1).toISOString() }));
+  fetchCoinKlines.mockResolvedValueOnce({ klines: bars.slice(1) }).mockResolvedValueOnce({ klines: bars.slice(0, 1) });
+  fetchCoinMetrics.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('older metrics unavailable'));
+  render(<OtcCycleChart symbol="BTC" defaultInterval="1h" isViewingLatest={false}
+    startDate="2025-01-01" endDate="2025-12-31" />);
+  await screen.findByText('最近 2 根');
+  fireEvent.click(screen.getByRole('button', { name: /向左扩展 1500 根/ }));
+  await screen.findByText('older metrics unavailable');
+  expect(screen.getByText('最近 3 根')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '已到最早K线' })).toBeDisabled();
+});
+
+test('releases left expansion after switching intervals while an older request is pending', async () => {
+  const bars = buildRangeTestKlines(4);
+  let finishOld;
+  fetchCoinKlines.mockResolvedValueOnce({ klines: bars.slice(1) })
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockResolvedValueOnce({ klines: bars.slice(2) })
+    .mockResolvedValueOnce({ klines: bars.slice(0, 2) });
+  fetchCoinMetrics.mockResolvedValue([]);
+  render(<OtcCycleChart symbol="BTC" />);
+  await screen.findByText('最近 3 根');
+  const expand = () => fireEvent.click(screen.getByRole('button', { name: /向左扩展 1500 根/ }));
+  expand();
+  fireEvent.click(screen.getByText('1h'));
+  await screen.findByText('最近 2 根');
+  await act(async () => finishOld({ klines: bars.slice(0, 1) }));
+  expect(screen.getByText('最近 2 根')).toBeInTheDocument();
+  expand();
+  await screen.findByText('最近 4 根');
+  expect(fetchCoinKlines).toHaveBeenLastCalledWith('BTC', expect.objectContaining({ interval: '1h' }));
+});
+
+test.each(['initial load', 'left expansion', 'metrics failure'])('preserves live closes arriving during %s', async phase => {
+  const bars = buildRangeTestKlines(34).map(bar => ({ ...bar, updatedAt: bar.closeTime,
+    market: 'binance_usdm_perpetual', tradingSymbol: 'BTCUSDT' }));
+  const history = bars.slice(1, 33);
+  history[31] = { ...history[31], updatedAt: history[31].openTime };
+  let resolveMetrics;
+  const pending = new Promise(resolve => { resolveMetrics = resolve; });
+  fetchCoinKlines.mockResolvedValueOnce({ klines: history });
+  if (phase === 'left expansion') {
+    fetchCoinKlines.mockResolvedValueOnce({ klines: bars.slice(0, 1) });
+    fetchCoinMetrics.mockResolvedValueOnce([]);
+  }
+  fetchCoinMetrics.mockReturnValueOnce(pending);
+  render(<OtcCycleChart symbol="BTC" />);
+  if (phase === 'left expansion') {
+    await screen.findByText('最近 32 根');
+    fireEvent.click(screen.getByRole('button', { name: /向左扩展 1500 根/ }));
+  }
+  await waitFor(() => expect(fetchCoinMetrics).toHaveBeenCalledTimes(phase === 'left expansion' ? 2 : 1));
+  const { onMessage } = subscribeCoinKlineStream.mock.calls.at(-1)[1];
+  act(() => onMessage({ interval: '4h', isClosed: true, kline: { ...bars[32], close: 876 } }));
+  await act(async () => resolveMetrics(phase === 'metrics failure' ? Promise.reject(new Error('metrics unavailable')) : []));
+  if (phase === 'metrics failure') expect(await screen.findByText('metrics unavailable')).toBeInTheDocument();
+  expect(await screen.findByText('Close 876.00')).toBeInTheDocument();
+  act(() => onMessage({ interval: '4h', isClosed: false, kline: bars[33] }));
+  await screen.findByText('Close 534.00', {}, { timeout: 2000 });
+  expect(screen.getByText('量 MA30（4h）10')).toBeInTheDocument();
+  expect(screen.getByText(phase === 'left expansion' ? '最近 34 根' : '最近 33 根')).toBeInTheDocument();
 });
 
 test('updates the latest candle while the live kline is still open', async () => {
@@ -572,6 +826,7 @@ test('uses paged latest request for long date ranges', async () => {
         symbol="BTC"
         startDate="2023-01-01"
         endDate="2026-06-18"
+        isViewingLatest={false}
       />
     );
   });
@@ -629,6 +884,42 @@ test('caps calculated date-range kline limit at the single request ceiling', () 
     endDate: '2026-06-18',
     fallbackLimit: 500,
   })).toBe(1500);
+});
+
+test('retains the expanded history when Yahoo polls the current window', async () => {
+  jest.useFakeTimers();
+  try {
+    const bars = buildRangeTestKlines(5);
+    fetchCoinKlines.mockResolvedValueOnce({ klines: bars.slice(2, 4) })
+      .mockResolvedValueOnce({ klines: bars.slice(0, 2) })
+      .mockResolvedValueOnce({ klines: bars.slice(3) });
+    fetchCoinMetrics.mockResolvedValue([]);
+    render(<OtcCycleChart symbol="AAOI" />);
+    await screen.findByText('最近 2 根');
+    fireEvent.click(screen.getByRole('button', { name: /向左扩展 1500 根/ }));
+    await screen.findByText('最近 4 根');
+    await act(async () => { jest.advanceTimersByTime(15 * 60 * 1000); });
+    expect(screen.getByText('最近 5 根')).toBeInTheDocument();
+    expect(screen.getByText('Close 505.00')).toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('skips Yahoo polling while the initial request is outstanding', async () => {
+  jest.useFakeTimers();
+  try {
+    let finish;
+    fetchCoinKlines.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    fetchCoinMetrics.mockResolvedValue([]);
+    render(<OtcCycleChart symbol="AAOI" />);
+    await act(async () => { jest.advanceTimersByTime(15 * 60 * 1000); });
+    expect(fetchCoinKlines).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ klines }));
+    expect(screen.getByRole('button', { name: /向左扩展 1500 根/ })).toBeEnabled();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test('polls Yahoo Finance sources every 15 minutes without opening a kline stream', async () => {

@@ -175,6 +175,13 @@ export const submitRawData = async (rawData) => {
   }
 };
 
+/** Load an independent live or historical snapshot without blocking primary data. */
+export async function fetchReversals(date, signal) {
+  const { data } = await api.get('/data/reversals', { params: date ? { date } : {}, signal });
+  if (!data?.success || !Array.isArray(data.items)) throw new Error('反转分析暂不可用');
+  return data;
+}
+
 // 按日期获取数据
 export const fetchDataByDate = async (date) => {
   try {

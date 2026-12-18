@@ -1250,6 +1250,46 @@ async function checkUserLongTermValueAlerts(chatId, currentDate = getSchedulerDa
     return sentCount;
 }
 
+/** Establish a silent per-subscriber baseline; retry unacknowledged changes on later polls. */
+async function checkReversalAlerts(chatId, overview, today = getSchedulerDate()) {
+    if (!overview?.items?.length) return 0;
+    const baselineKey = 'reversal_baseline';
+    const baseline = await new Promise((resolve, reject) => {
+        db.get(`SELECT MAX(notification_date) AS last_date FROM notification_history
+                WHERE chat_id = ? AND coin_symbol = 'SYSTEM' AND notification_type = ?`,
+            [chatId, baselineKey], (err, row) => err ? reject(err) : resolve(row?.last_date));
+    });
+    const since = shiftDataDate(today, -7);
+    let count = 0;
+    for (const item of overview.items) {
+        if (!item.anchor) continue;
+        const changes = [...item.transitions, ...(item.risks || [])].sort((a, b) => a.date.localeCompare(b.date));
+        for (const event of changes) {
+            if (event.date < since) continue;
+            const key = `reversal:${event.anchor}:${event.label}`;
+            if (await hasNotificationSent(chatId, item.symbol, key, event.date)) continue;
+            if (baseline) {
+                const info = event.volume
+                    ? `收盘 ${formatNumber(event.volume.close)} · 7日量比 ${event.volume.ratio7.toFixed(2)}×`
+                    : `场外 ${formatNumber(event.otc)} · 爆破 ${formatNumber(event.explosion)}`;
+                const message = [
+                    `<b>${escapeHtml(item.symbol)} · ${escapeHtml(event.label)}</b> ${escapeHtml(event.date)}`,
+                    `改善点 ${escapeHtml(event.anchor)} · ${formatNumber(item.anchor.previousOtc)} → ${formatNumber(item.anchor.otc)} (+${item.anchor.change.toFixed(2)}%)`,
+                    escapeHtml(info),
+                ].join('\n');
+                await deliverNotification(chatId, message, [buildWebNotificationPayload(message, {
+                    externalId: `${key}:${item.symbol}:${event.date}`, category: 'market',
+                    title: `${item.symbol} · ${event.label}`, coinSymbol: item.symbol, notificationDate: event.date,
+                })]);
+                count += 1;
+            }
+            await recordNotification(chatId, item.symbol, key, event.date);
+        }
+    }
+    if (baseline !== today) await recordNotification(chatId, 'SYSTEM', baselineKey, today);
+    return count;
+}
+
 // 检查数据更新并按数据日期逐日推送通知
 async function checkDataUpdates() {
     console.log('Checking for dashboard data updates...');
@@ -1273,6 +1313,16 @@ async function checkDataUpdates() {
                 if (!latestData || !latestData.success) {
                     console.log(`No latest data available for user ${chatId}`);
                     continue;
+                }
+
+                // A daily bar can close between two metric updates. Keep this check independent.
+                try {
+                    const overview = await UserAuth.makeUserAuthenticatedRequest(chatId, 'get', '/data/reversals');
+                    if (overview?.success && overview.date === latestData.date) {
+                        await checkReversalAlerts(chatId, overview);
+                    }
+                } catch (error) {
+                    console.warn(`Skipping reversal check for ${chatId}:`, error.message);
                 }
 
                 let lastSnapshot = lastDataSnapshot.get(chatId);
@@ -1901,6 +1951,7 @@ module.exports = {
         buildWebNotificationPayload,
         checkUserFavoriteAlerts,
         checkUserLongTermValueAlerts,
+        checkReversalAlerts,
         clearUserSnapshot,
         createDataSnapshot,
         deliverNotification,

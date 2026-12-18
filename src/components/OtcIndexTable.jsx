@@ -7,6 +7,7 @@ import {
   InfoCircleOutlined,
   RightOutlined
 } from '@ant-design/icons';
+import { ReversalCell, ReversalDetails, WatchPool } from './ReversalPanel';
 import { getPeriodQualityMeta } from '../utils/periodQualityMeta';
 import { evaluateStrategySignal } from '../utils/strategySignals';
 import { getCoinLogoFallbackUrl, getCoinLogoUrl } from '../utils/coinLogos';
@@ -24,6 +25,7 @@ const PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
 function OtcIndexTable({
   coins,
   marketCoins = coins,
+  reversals = null,
   liquidity = null,
   loading = false,
   onCoinSelect = null,
@@ -34,6 +36,8 @@ function OtcIndexTable({
     columnKey: 'otcIndex',
     order: 'descend',
   });
+  const [detailSymbol, setDetailSymbol] = useState(null);
+  const renderReversal = coin => <ReversalCell item={reversals?.[coin.symbol]} onOpen={setDetailSymbol} />;
   const [isMobile, setIsMobile] = useState(window.innerWidth <= 768);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_ALL);
 
@@ -390,6 +394,12 @@ function OtcIndexTable({
       sortOrder: sortedInfo.columnKey === 'period_quality' ? sortedInfo.order : null,
       render: (quality) => renderQualityTag(quality)
     },
+    ...(reversals ? [{
+      title: '关键节点 / 日量比',
+      key: 'reversal',
+      width: 205,
+      render: (_, record) => renderReversal(record),
+    }] : []),
     {
       title: '交易建议',
       key: 'suggestion',
@@ -504,6 +514,7 @@ function OtcIndexTable({
             <Text type="secondary" className="text-xs">周期质量:</Text>
             {renderQualityTag(periodQuality, true)}
           </div>
+          {reversals && renderReversal(coin)}
 
           <div className="grid grid-cols-2 gap-2 mt-1">
             <div>
@@ -588,6 +599,8 @@ function OtcIndexTable({
         </Tooltip>
       </div>
 
+      {reversals && <WatchPool items={coins.map(coin => reversals[coin.symbol])} onOpen={setDetailSymbol} />}
+      {detailSymbol && <ReversalDetails item={reversals?.[detailSymbol]} onClose={() => setDetailSymbol(null)} />}
       {isMobile ? (
         // Mobile view - List with Collapse for sorting
         <div>
@@ -672,7 +685,7 @@ function OtcIndexTable({
             className="overflow-x-auto"
             loading={loading}
             onChange={handleChange}
-            scroll={{ x: 770 }}
+            scroll={{ x: reversals ? 975 : 770 }}
           />
 
           {/* Legend for desktop */}
