@@ -9,6 +9,7 @@ import {
   buildTradingViewCycleModel,
   formatChartAxisTime,
   formatChartTickMark,
+  formatVolume,
   mergeKlinesByOpenTime,
   resolveIsYahooFinanceSource,
   shouldUseYahooFinanceKlines,
@@ -238,6 +239,17 @@ describe('buildTradingViewCycleModel EMA', () => {
 
     expect(model.ema100).toHaveLength(51);
     expect(model.ema200).toEqual([]);
+  });
+});
+
+describe('formatVolume', () => {
+  test('compacts large volumes into K/M/B units', () => {
+    expect(formatVolume(0)).toBe('0');
+    expect(formatVolume(12.345)).toBe('12.35');
+    expect(formatVolume(15320)).toBe('15.32K');
+    expect(formatVolume(2_500_000)).toBe('2.50M');
+    expect(formatVolume(7_100_000_000)).toBe('7.10B');
+    expect(formatVolume(null)).toBe('--');
   });
 });
 

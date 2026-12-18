@@ -56,6 +56,7 @@ jest.mock('lightweight-charts', () => {
     CandlestickSeries: 'CandlestickSeries',
     ColorType: { Solid: 'solid' },
     CrosshairMode: { Normal: 0 },
+    HistogramSeries: 'HistogramSeries',
     LineSeries: 'LineSeries',
     LineStyle: { Dashed: 2, Dotted: 1 },
     createChart: jest.fn(() => globalThis.__otcMakeChart()),
@@ -153,14 +154,45 @@ test('preserves sub-dollar price precision when a low-priced symbol opens', asyn
     precision: 5,
     minMove: 0.00001,
   };
-  expect(mockChartInstances[0].addSeries.mock.calls.slice(0, 4).map(([, options]) => (
-    options.priceFormat
-  ))).toEqual([
+  expect(mockChartInstances[0].addSeries.mock.calls
+    .filter(([seriesType]) => seriesType !== 'HistogramSeries')
+    .slice(0, 4)
+    .map(([, options]) => options.priceFormat)).toEqual([
     expectedPriceFormat,
     expectedPriceFormat,
     expectedPriceFormat,
     expectedPriceFormat,
   ]);
+});
+
+test('draws a volume histogram overlay on the price pane with the latest volume in the legend', async () => {
+  fetchCoinKlines.mockResolvedValue({ symbol: 'BTC', interval: '4h', klines });
+  fetchCoinMetrics.mockResolvedValue([]);
+
+  render(<OtcCycleChart symbol="BTC" />);
+
+  await waitFor(() => expect(createChart).toHaveBeenCalledTimes(3));
+  const priceChart = mockChartInstances[0];
+  const volumeCallIndex = priceChart.addSeries.mock.calls
+    .findIndex(([seriesType]) => seriesType === 'HistogramSeries');
+  expect(volumeCallIndex).toBeGreaterThanOrEqual(0);
+  expect(priceChart.addSeries.mock.calls[volumeCallIndex][1]).toEqual(expect.objectContaining({
+    priceFormat: { type: 'volume' },
+    priceScaleId: 'volume',
+  }));
+  // 成交量只叠在主图，不进场外/爆破副图
+  mockChartInstances.slice(1).forEach((chart) => {
+    expect(chart.addSeries.mock.calls.some(([seriesType]) => seriesType === 'HistogramSeries')).toBe(false);
+  });
+
+  const volumeSeries = priceChart.addSeries.mock.results[volumeCallIndex].value;
+  await waitFor(() => expect(volumeSeries.setData).toHaveBeenCalled());
+  const volumeData = volumeSeries.setData.mock.calls.at(-1)[0];
+  expect(volumeData.map(bar => bar.value)).toEqual([10, 12, 14]);
+  // 第三根收跌（115 → 98），柱子用红色
+  expect(volumeData[0].color).toBe('rgba(34, 197, 94, 0.45)');
+  expect(volumeData[2].color).toBe('rgba(239, 68, 68, 0.45)');
+  expect(screen.getByText('量 14')).toBeInTheDocument();
 });
 
 test('draws EMA100 and EMA200 on the price pane with legend values', async () => {

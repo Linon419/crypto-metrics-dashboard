@@ -49,6 +49,8 @@ const YAHOO_FINANCE_KLINE_SYMBOLS = new Set([
 const GREEN = '#22c55e';
 const ENTRY_FIRST_DAY_MARKER = '#14b8a6';
 const RED = '#ef4444';
+const VOLUME_UP_COLOR = 'rgba(34, 197, 94, 0.45)';
+const VOLUME_DOWN_COLOR = 'rgba(239, 68, 68, 0.45)';
 const ORANGE = '#f59e0b';
 const BLUE = '#2563eb';
 const PURPLE = '#8b5cf6';
@@ -148,6 +150,18 @@ function formatMetric(value, digits = 0) {
     minimumFractionDigits: digits,
     maximumFractionDigits: digits,
   });
+}
+
+// 成交量跨度从个位到百亿，统一压成 K/M/B 便于图例阅读
+function formatVolume(value) {
+  if (value === null || value === undefined || value === '') return '--';
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '--';
+  const abs = Math.abs(number);
+  if (abs >= 1e9) return `${(number / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${(number / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${(number / 1e3).toFixed(2)}K`;
+  return number.toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
 
 function formatPublishTime(value) {
@@ -766,6 +780,15 @@ function buildTimelineCandles(rows) {
   }));
 }
 
+// 成交量柱与 K 线同色系，半透明避免压住 K 线影线
+function buildVolumeBars(rows) {
+  return rows.map(row => ({
+    time: row.time,
+    value: row.volume,
+    color: row.close >= row.open ? VOLUME_UP_COLOR : VOLUME_DOWN_COLOR,
+  }));
+}
+
 function buildAlignedMetricSeries(rows, metricEvents, valueKey) {
   const valuesByTime = new Map();
   metricEvents.forEach((event) => {
@@ -830,6 +853,7 @@ export function buildTradingViewCycleModel({ klines = [], metrics = [] }) {
     timeline,
     metricEvents,
     candles: buildTimelineCandles(rows),
+    volumes: buildVolumeBars(rows),
     boll,
     ema100: buildEma(rows, 100),
     ema200: buildEma(rows, 200),
@@ -842,6 +866,7 @@ export function buildTradingViewCycleModel({ klines = [], metrics = [] }) {
     phaseRanges: buildPhaseRanges(rows),
     latest: latest ? {
       close: latest.close,
+      volume: latest.volume,
       otcIndex: latestMetricEvent?.otcIndex ?? null,
       explosionIndex: latestMetricEvent?.explosionIndex ?? null,
     } : null,
@@ -1094,6 +1119,7 @@ export {
   createBaseChart,
   formatMetric,
   formatPrice,
+  formatVolume,
   getKlineDateRange,
   getMedianRowTimeGap,
   getReviewVisibleBars,

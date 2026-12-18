@@ -2,6 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CandlestickSeries,
+  HistogramSeries,
   LineSeries,
   LineStyle,
   createSeriesMarkers,
@@ -35,6 +36,7 @@ import {
   formatChartAxisTime,
   formatMetric,
   formatPrice,
+  formatVolume,
   getKlineDateRange,
   getMedianRowTimeGap,
   getReviewVisibleBars,
@@ -54,6 +56,9 @@ const EMPTY_KLINES = [];
 // 币安合约 K 线约 250ms 推一次，每次都会整套重建模型并重绘三张图。
 // 合并到每秒最多一次写入，秒级以下的跳动对 K 线图没有意义。
 const LIVE_KLINE_FLUSH_INTERVAL_MS = 1000;
+// 成交量柱叠加在主图底部 20%，K 线下边距留出同样空间，两者基本不重叠
+const PRICE_BOTTOM_SCALE_MARGIN = 0.22;
+const VOLUME_TOP_SCALE_MARGIN = 0.8;
 
 // 图表模型构建逻辑位于 utils/otcCycleChartModel；此处再导出测试所需的纯函数
 export {
@@ -95,6 +100,7 @@ function OtcCycleChart({
   const [hoveredMetricEvent, setHoveredMetricEvent] = useState(null);
   const [hoverValueLabels, setHoverValueLabels] = useState(null);
   const [hoverAxisLabel, setHoverAxisLabel] = useState(null);
+  const [hoverVolume, setHoverVolume] = useState(null);
   const [annotationLabels, setAnnotationLabels] = useState([]);
   const panelRootRef = useRef(null);
   const priceRootRef = useRef(null);
@@ -431,7 +437,7 @@ function OtcCycleChart({
 
     const priceChart = createBaseChart(priceRootRef.current, priceChartHeight, false, true, {
       top: priceTopScaleMargin,
-      bottom: 0.08,
+      bottom: PRICE_BOTTOM_SCALE_MARGIN,
     });
     const otcChart = createBaseChart(otcRootRef.current, indicatorChartHeight, false);
     const explosionChart = createBaseChart(explosionRootRef.current, indicatorChartHeight, true);
@@ -452,6 +458,16 @@ function OtcCycleChart({
       priceLineVisible: false,
       lastValueVisible: true,
       priceFormat,
+    });
+
+    const volumeSeries = priceChart.addSeries(HistogramSeries, {
+      priceFormat: { type: 'volume' },
+      priceScaleId: 'volume',
+      priceLineVisible: false,
+      lastValueVisible: false,
+    });
+    volumeSeries.priceScale?.()?.applyOptions?.({
+      scaleMargins: { top: VOLUME_TOP_SCALE_MARGIN, bottom: 0 },
     });
 
     const bollUpperSeries = priceChart.addSeries(LineSeries, {
@@ -570,6 +586,8 @@ function OtcCycleChart({
       } else {
         setHoverAxisLabel(null);
       }
+      const hoveredVolume = param?.seriesData?.get?.(volumeSeries)?.value;
+      setHoverVolume(Number.isFinite(hoveredVolume) ? hoveredVolume : null);
 
       const event = findNearestMetricEventForTime(
         context.model.metricEvents,
@@ -697,7 +715,7 @@ function OtcCycleChart({
       const explosionWidth = explosionRootRef.current?.clientWidth || priceWidth;
       priceChart.applyOptions({ width: priceWidth, height: context.priceChartHeight });
       priceChart.priceScale?.('right')?.applyOptions?.({
-        scaleMargins: { top: context.priceTopScaleMargin, bottom: 0.08 },
+        scaleMargins: { top: context.priceTopScaleMargin, bottom: PRICE_BOTTOM_SCALE_MARGIN },
       });
       otcChart.applyOptions({ width: otcWidth, height: context.indicatorChartHeight });
       explosionChart.applyOptions({ width: explosionWidth, height: context.indicatorChartHeight });
@@ -733,6 +751,7 @@ function OtcCycleChart({
       candleMarkers,
       candleSeries,
       charts,
+      volumeSeries,
       explosionMarkers,
       explosionSeries,
       otcMarkers,
@@ -767,6 +786,7 @@ function OtcCycleChart({
       if (phaseLayer) phaseLayer.innerHTML = '';
       setHoverValueLabels(null);
       setHoverAxisLabel(null);
+      setHoverVolume(null);
     };
     // 窗口高度变化由下方独立 useEffect 原地 applyOptions 同步，避免销毁重建三个图表实例
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -777,7 +797,7 @@ function OtcCycleChart({
     if (!handles) return;
     handles.priceChart?.applyOptions?.({ height: priceChartHeight });
     handles.priceChart?.priceScale?.('right')?.applyOptions?.({
-      scaleMargins: { top: priceTopScaleMargin, bottom: 0.08 },
+      scaleMargins: { top: priceTopScaleMargin, bottom: PRICE_BOTTOM_SCALE_MARGIN },
     });
     handles.otcChart?.applyOptions?.({ height: indicatorChartHeight });
     handles.explosionChart?.applyOptions?.({ height: indicatorChartHeight });
@@ -795,6 +815,7 @@ function OtcCycleChart({
     syncingRef.current = true;
     try {
       handles.candleSeries.setData(model.candles);
+      handles.volumeSeries.setData(model.volumes);
       handles.bollUpperSeries.setData(model.boll.upper);
       handles.bollMiddleSeries.setData(model.boll.middle);
       handles.bollLowerSeries.setData(model.boll.lower);
@@ -974,6 +995,7 @@ function OtcCycleChart({
           <div className="tv-cycle-chart__summary">
             <span>{symbol} K线</span>
             <b>Close {formatPrice(latest?.close)}</b>
+            <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--volume" />量 {formatVolume(hoverVolume ?? latest?.volume)}</b>
             <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--boll" />BOLL(20,2)</b>
             <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--ema100" />EMA100 {formatPrice(model.ema100.at(-1)?.value)}</b>
             <b><i className="tv-cycle-chart__legend-line tv-cycle-chart__legend-line--ema200" />EMA200 {formatPrice(model.ema200.at(-1)?.value)}</b>

@@ -840,6 +840,13 @@ body {
   border-color: #8b5cf6;
 }
 
+.tv-cycle-chart__legend-line--volume {
+  width: 8px;
+  height: 10px;
+  border-top: 0;
+  background: linear-gradient(90deg, rgba(34, 197, 94, 0.6) 50%, rgba(239, 68, 68, 0.6) 50%);
+}
+
 .tv-cycle-chart__metric-time {
   border-color: rgba(37, 99, 235, 0.18);
   background: rgba(37, 99, 235, 0.08);
