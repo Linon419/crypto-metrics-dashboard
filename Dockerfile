@@ -51,6 +51,9 @@ COPY --from=frontend-builder /app/build/ /app/server/client/build/
 # 环境变量
 ENV NODE_ENV=production
 ENV PORT=3001
+# Node 默认双栈连接每个地址只等 250ms；VPS 到 Telegram 握手约 270ms，容器又没有 IPv6，
+# 会导致每次连接都失败（AggregateError）。放宽到 1 秒。
+ENV NODE_OPTIONS=--network-family-autoselection-attempt-timeout=1000
 
 # 暴露端口
 EXPOSE 3001
