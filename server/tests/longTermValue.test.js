@@ -75,6 +75,51 @@ async function run() {
   assert.strictEqual(bySymbol.get('HOOD'), 44.3);
   assert.strictEqual(bySymbol.get('TSM'), 259.5);
 
+  // 2b. 千分位与中文量级：亿/万亿 换算成币安盘前合约的“十亿美元”报价，认不出的写法跳过而不是截断成 1
+  const unitSection = extractAndStripLongTermSection([
+    '远期价值板块，远期谢林点',
+    'Openai 远期谢林点1.1万亿',
+    'Anthropic 远期谢林点 1.4 万亿美元',
+    '海力士 远期谢林点190000',
+    'coin 远期谢林点1,000',
+    'tsla 远期谢林点 1,200，已纳入',
+    'Btc 远期谢林点4.5万',
+    'Mu 远期谢林点 5000亿',
+    '国内机器人etf远期谢林点5.5',
+    'Nvda 远期谢林点1.1T',
+    'goog 远期谢林点1,20',
+  ].join('\n')).extractedSection;
+  const unitBySymbol = new Map(unitSection.items.map(item => [item.symbol, item.farSchellingPoint]));
+  assert.strictEqual(unitBySymbol.get('OPENAI'), 1100);
+  assert.strictEqual(unitBySymbol.get('ANTHROPIC'), 1400);
+  assert.strictEqual(unitBySymbol.get('SK_HYNIX'), 190000);
+  assert.strictEqual(unitBySymbol.get('COIN'), 1000);
+  assert.strictEqual(unitBySymbol.get('TSLA'), 1200);
+  assert.strictEqual(unitBySymbol.get('BTC'), 45000);
+  assert.strictEqual(unitBySymbol.get('MU'), 500);
+  assert.strictEqual(unitBySymbol.get('CN_ROBOT'), 5.5);
+  assert.strictEqual(unitBySymbol.has('NVDA'), false);
+  assert.strictEqual(unitBySymbol.has('GOOG'), false);
+
+  const standaloneUnit = extractAndStripLongTermSection('Openai 远期谢林点 1.1万亿').extractedSection;
+  assert.deepStrictEqual(standaloneUnit.items.map(item => item.farSchellingPoint), [1100]);
+
+  // AI 输出的字符串量级同样换算；确定性提取结果优先于 AI 的错值
+  const aiUnitParsed = reconcileParsedLongTermSection({
+    coins: [],
+    longTermValue: {
+      items: [
+        { symbol: 'OPENAI', farSchellingPoint: 1.1 },
+        { symbol: 'ANTHROPIC', farSchellingPoint: '1.4万亿' },
+        { symbol: 'NVDA', farSchellingPoint: '1.1T' },
+      ],
+    },
+  }, 'Openai 远期谢林点1.1万亿');
+  const aiUnitBySymbol = new Map(aiUnitParsed.longTermValue.items.map(item => [item.symbol, item.farSchellingPoint]));
+  assert.strictEqual(aiUnitBySymbol.get('OPENAI'), 1100);
+  assert.strictEqual(aiUnitBySymbol.get('ANTHROPIC'), 1400);
+  assert.strictEqual(aiUnitBySymbol.has('NVDA'), false);
+
   // 3. 纯远期板块输入免调外部 OpenAI 直接解析，且不污染 coins[]
   const pureParsed = await processRawData(`2026-06-20\n${USER_LONG_TERM_SAMPLE}`);
   assert.strictEqual(pureParsed.date, '2026-06-20');

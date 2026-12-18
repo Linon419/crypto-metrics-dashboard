@@ -116,6 +116,62 @@ function normalizeLongTermAssetName(rawName, explicitSymbol = null) {
   };
 }
 
+// 远期谢林点数值：支持千分位（1,200）与中文量级（4.5万、5000亿、1.1万亿，可带“美元”）。
+// 数值后若紧跟数字或“.数字”“,数字”（如 1.1T、1,20）则整体不匹配，避免截断成 1。
+const LONG_TERM_POINT_VALUE_PATTERN = '([-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*(万亿|亿|万)?\\s*(?:美元|美金|USD)?(?![\\d.,]?\\d)';
+const LONG_TERM_STANDALONE_ITEM_RE = new RegExp(
+  `^(.+?)\\s*远期谢林点[位]?\\s*[:：]?\\s*${LONG_TERM_POINT_VALUE_PATTERN}\\s*$`,
+  'i'
+);
+const LONG_TERM_SECTION_ITEM_RE = new RegExp(
+  `^(.+?)\\s*远期谢林点[位]?\\s*[:：]?\\s*${LONG_TERM_POINT_VALUE_PATTERN}(?:[。.,，;；\\s].*)?$`,
+  'i'
+);
+// “亿/万亿”量级视为美元估值，换算成币安盘前合约（OPENAIUSDT 等）使用的“十亿美元”报价单位
+const LONG_TERM_POINT_UNIT_MULTIPLIERS = Object.freeze({
+  万: 1e4,
+  亿: 0.1,
+  万亿: 1000,
+});
+
+/**
+ * 把远期谢林点的数字与量级单位换算成与行情报价一致的数值。
+ *
+ * Args:
+ *   numberText: 数字部分，可含千分位逗号，如 "1,200"、"1.1"。
+ *   unit: 量级单位 "万" | "亿" | "万亿"，无单位时为 undefined。
+ *
+ * Returns:
+ *   换算后的正数；无法解析时返回 null。
+ */
+function convertLongTermPointValue(numberText, unit) {
+  const base = Number(String(numberText || '').replace(/,/g, ''));
+  if (!Number.isFinite(base)) return null;
+  const multiplier = unit ? LONG_TERM_POINT_UNIT_MULTIPLIERS[unit] : 1;
+  if (!multiplier) return null;
+  // 消除 1.1 * 1000 = 1100.0000000000002 这类浮点误差
+  const value = Number((base * multiplier).toPrecision(12));
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+/**
+ * 解析 AI 或接口传入的远期谢林点（数字或 "1.1万亿" 这类字符串）。
+ *
+ * Args:
+ *   rawPoint: 原始值。
+ *
+ * Returns:
+ *   换算后的正数；无法解析时返回 null。
+ */
+function parseLongTermPointInput(rawPoint) {
+  if (typeof rawPoint === 'number') {
+    return Number.isFinite(rawPoint) && rawPoint > 0 ? rawPoint : null;
+  }
+  if (typeof rawPoint !== 'string') return null;
+  const match = rawPoint.trim().match(new RegExp(`^${LONG_TERM_POINT_VALUE_PATTERN}$`, 'i'));
+  return match ? convertLongTermPointValue(match[1], match[2]) : null;
+}
+
 /**
  * 从原始日报文本中确定性识别并剥离“远期价值板块”。
  * 返回 { strippedText, extractedSection }：
@@ -146,11 +202,11 @@ function extractAndStripLongTermSection(rawText) {
 
       // 即使没有写大标题，单行显式写了“XXX 远期谢林点 1234”且不含“场外指数”，也按远期条目提取
       const standaloneMatch = !trimmed.includes('场外指数')
-        ? trimmed.match(/^(.+?)\s*远期谢林点[位]?\s*[:：]?\s*([-+]?\d+(?:\.\d+)?)\s*$/)
+        ? trimmed.match(LONG_TERM_STANDALONE_ITEM_RE)
         : null;
       if (standaloneMatch) {
         const { symbol, label } = normalizeLongTermAssetName(standaloneMatch[1]);
-        const point = Number(standaloneMatch[2]);
+        const point = convertLongTermPointValue(standaloneMatch[2], standaloneMatch[3]);
         if (symbol && Number.isFinite(point) && point > 0) {
           sectionLines.push(line);
           itemsBySymbol.set(symbol, {
@@ -174,10 +230,10 @@ function extractAndStripLongTermSection(rawText) {
     }
 
     sectionLines.push(line);
-    const itemMatch = trimmed.match(/^(.+?)\s*远期谢林点[位]?\s*[:：]?\s*([-+]?\d+(?:\.\d+)?)(?:[。.,，;；\s].*)?$/);
+    const itemMatch = trimmed.match(LONG_TERM_SECTION_ITEM_RE);
     if (itemMatch) {
       const { symbol, label } = normalizeLongTermAssetName(itemMatch[1]);
-      const point = Number(itemMatch[2]);
+      const point = convertLongTermPointValue(itemMatch[2], itemMatch[3]);
       if (symbol && Number.isFinite(point) && point > 0) {
         itemsBySymbol.set(symbol, {
           symbol,
@@ -215,8 +271,8 @@ function normalizeLongTermValueInput(value) {
   rawItems.forEach((entry, idx) => {
     if (!entry || typeof entry !== 'object') return;
     const rawPoint = entry.farSchellingPoint ?? entry.far_schelling_point ?? entry.schellingPoint ?? entry.point;
-    const point = Number(rawPoint);
-    if (!Number.isFinite(point) || point <= 0) return;
+    const point = parseLongTermPointInput(rawPoint);
+    if (point === null) return;
 
     const { symbol, label } = normalizeLongTermAssetName(
       entry.label || entry.name || entry.symbol,
